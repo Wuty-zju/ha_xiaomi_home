@@ -378,6 +378,10 @@ class MIoTClient:
         _LOGGER.info('init_async, %s, %s', self._uid, self._cloud_server)
 
     async def deinit_async(self) -> None:
+        if (self._ctrl_mode == CtrlMode.AUTO
+                and self._cloud_server in SUPPORT_CENTRAL_GATEWAY_CTRL):
+            self._mips_service.unsub_service_change(
+                key=f'{self._uid}-{self._cloud_server}')
         self._network.unsub_network_status(
             key=f'{self._uid}-{self._cloud_server}')
         # Cancel refresh props
@@ -397,8 +401,6 @@ class MIoTClient:
         if self._ctrl_mode == CtrlMode.AUTO:
             # Central hub gateway mips
             if self._cloud_server in SUPPORT_CENTRAL_GATEWAY_CTRL:
-                self._mips_service.unsub_service_change(
-                    key=f'{self._uid}-{self._cloud_server}')
                 for mips in self._mips_local.values():
                     mips.on_dev_list_changed = None
                     mips.unsub_mips_state(key=mips.group_id)
