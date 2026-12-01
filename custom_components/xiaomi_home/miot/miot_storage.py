@@ -62,6 +62,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.backends import default_backend
 from cryptography.x509.oid import NameOID
 from cryptography import x509
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
@@ -603,9 +604,12 @@ class MIoTCert:
         return True
 
     async def user_cert_remaining_time_async(
-        self, cert_data: Optional[bytes] = None, did: Optional[str] = None
+        self, cert_data: Optional[bytes] = None, did: Optional[str] = None,
+        *, csr: Optional[str] = None
     ) -> int:
         """Get the remaining time of user certificate validity.
+
+        If a CSR is provided, require the certificate to match its public key.
 
         Returns:
             If the certificate is not valid, return 0.
@@ -645,8 +649,19 @@ class MIoTCert:
                     now_utc > user_cert.not_valid_after_utc
             ):
                 raise MIoTCertError('cert is not valid')
+            if csr is not None:
+                request = x509.load_pem_x509_csr(
+                    csr.encode('utf-8'), default_backend())
+                encoding = serialization.Encoding.DER
+                key_format = serialization.PublicFormat.SubjectPublicKeyInfo
+                cert_key = user_cert.public_key().public_bytes(
+                    encoding, key_format)
+                request_key = request.public_key().public_bytes(
+                    encoding, key_format)
+                if cert_key != request_key:
+                    raise MIoTCertError('cert public key does not match CSR')
             return int((user_cert.not_valid_after_utc-now_utc).total_seconds())
-        except (MIoTCertError, ValueError) as error:
+        except (MIoTCertError, UnsupportedAlgorithm, ValueError) as error:
             _LOGGER.error(
                 'load_pem_x509_certificate failed, %s, %s',
                 error, traceback.format_exc())
