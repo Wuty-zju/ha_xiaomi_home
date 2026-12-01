@@ -636,8 +636,13 @@ class XiaomiMihomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                             user_key=user_key, did=self._virtual_did)
                         crt_str = await self._miot_http.get_central_cert_async(
                             csr_str)
-                        if not crt_str:
-                            raise MIoTError('get_central_cert_async failed')
+                        if (
+                            await miot_cert.user_cert_remaining_time_async(
+                                cert_data=crt_str.encode('utf-8'),
+                                did=self._virtual_did, csr=csr_str)
+                            <= MIHOME_CERT_EXPIRE_MARGIN
+                        ):
+                            raise MIoTError('invalid new user certificate')
                         if not await miot_cert.update_user_cert_async(
                                 cert=crt_str):
                             raise MIoTError('update_user_cert_async failed')

@@ -1066,18 +1066,17 @@ class MIoTClient:
                     user_key = self._cert.gen_user_key()
                     if not await self._cert.update_user_key_async(key=user_key):
                         raise MIoTClientError('update_user_key_async failed')
-                csr_str = self._cert.gen_user_csr(
-                    user_key=user_key, did=self._entry_data['virtual_did'])
+                did = self._entry_data['virtual_did']
+                csr_str = self._cert.gen_user_csr(user_key=user_key, did=did)
                 crt_str = await self.miot_http.get_central_cert_async(csr_str)
+                remaining = await self._cert.user_cert_remaining_time_async(
+                    cert_data=crt_str.encode('utf-8'), did=did, csr=csr_str)
+                refresh_time = remaining - MIHOME_CERT_EXPIRE_MARGIN
+                if refresh_time <= 0:
+                    raise MIoTClientError('invalid new user certificate')
                 if not await self._cert.update_user_cert_async(cert=crt_str):
                     raise MIoTClientError('update user cert error')
                 _LOGGER.info('user certificate updated')
-                # Create cert update task
-                refresh_time = (
-                    await self._cert.user_cert_remaining_time_async() -
-                    MIHOME_CERT_EXPIRE_MARGIN)
-                if refresh_time <= 0:
-                    raise MIoTClientError('invalid refresh time')
             self.__show_client_error_notify(None, 'user_cert')
             self.__request_refresh_user_cert(refresh_time)
 
