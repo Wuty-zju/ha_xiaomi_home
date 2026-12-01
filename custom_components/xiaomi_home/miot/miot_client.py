@@ -2142,6 +2142,11 @@ class MIoTClient:
             requests[key] = request
         if not requests:
             return False
+        if deferred:
+            # Give skipped requests the next batch before retrying these reads.
+            for key, request in requests.items():
+                self._refresh_props_list.pop(key)
+                self._refresh_props_list[key] = request
         attempted.update(requests)
         succeeded = False
         try:
@@ -2174,6 +2179,10 @@ class MIoTClient:
         requests = {}
         requested_devices = set()
         for key, request in list(self._refresh_props_list.items()):
+            if (key in deferred and not request.cloud_attempts
+                    and request.attempts == REFRESH_PROPS_MAX_ATTEMPTS - 1):
+                # Keep the last attempt available for the first cloud batch.
+                continue
             params = request.params
             did = params['did']
             device = self._device_list_gateway.get(did)
@@ -2216,6 +2225,9 @@ class MIoTClient:
         requests = {}
         requested_devices = set()
         for key, request in list(self._refresh_props_list.items()):
+            if (key in deferred and not request.cloud_attempts
+                    and request.attempts == REFRESH_PROPS_MAX_ATTEMPTS - 1):
+                continue
             params = request.params
             did = params['did']
             device = self._device_list_lan.get(did)
