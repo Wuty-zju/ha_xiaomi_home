@@ -50,6 +50,7 @@ import base64
 import binascii
 import copy
 from enum import Enum
+from functools import partial
 from typing import Callable, Coroutine, Optional
 import logging
 
@@ -211,7 +212,8 @@ class MipsService:
     ) -> None:
         if key is None or group_id is None or handler is None:
             raise MipsServiceError('invalid params')
-        self._sub_list[(key, group_id)] = handler
+        # A new registration has its own identity, even for the same handler.
+        self._sub_list[(key, group_id)] = partial(handler)
 
     def unsub_service_change(self, key: str) -> None:
         if key is None:
@@ -279,7 +281,15 @@ class MipsService:
         self, state: MipsServiceState, data: dict
     ) -> None:
         _LOGGER.info('call service change, %s, %s', state, data)
-        for keys in list(self._sub_list.keys()):
-            if keys[1] in [data.get('group_id', None), '*']:
+        for key, handler in list(self._sub_list.items()):
+            if key[1] in [data.get('group_id', None), '*']:
                 self._main_loop.create_task(
-                    self._sub_list[keys](data['group_id'], state, data))
+                    self.__deliver_service_change(key, handler, state, data))
+
+    async def __deliver_service_change(
+        self, key: tuple[str, str],
+        handler: Callable[[str, MipsServiceState, dict], Coroutine],
+        state: MipsServiceState, data: dict
+    ) -> None:
+        if self._sub_list.get(key) is handler:
+            await handler(data['group_id'], state, data)
