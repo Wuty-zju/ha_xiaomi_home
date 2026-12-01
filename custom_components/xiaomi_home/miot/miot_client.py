@@ -1726,10 +1726,19 @@ class MIoTClient:
                 else MIoTDeviceState.OFFLINE, sub.handler_ctx)
         self.__request_show_devices_changed_notify()
 
+    def __is_current_gw_connection(
+        self, group_id: str, mips: MipsLocalClient, generation: int
+    ) -> bool:
+        return (self._mips_local.get(group_id) is mips and mips.mips_state
+                and mips.connection_generation == generation)
+
     @final
     async def __on_gw_device_list_changed(
         self, mips: MipsLocalClient, did_list: list[str]
     ) -> None:
+        generation = mips.connection_generation
+        if not self.__is_current_gw_connection(mips.group_id, mips, generation):
+            return
         _LOGGER.info(
             'gateway devices list changed, %s, %s', mips.group_id, did_list)
         payload: dict = {
@@ -1743,6 +1752,8 @@ class MIoTClient:
         }
         gw_list = await mips.get_dev_list_async(
             payload=json.dumps(payload))
+        if not self.__is_current_gw_connection(mips.group_id, mips, generation):
+            return
         if gw_list is None:
             _LOGGER.error('local mips get_dev_list_async failed, %s', did_list)
             return
@@ -2082,8 +2093,11 @@ class MIoTClient:
                 'online', 'specV2Access', 'pushAvailable'
             ]
         }
+        generation = mips.connection_generation
         gw_list: dict = await mips.get_dev_list_async(
             payload=json.dumps(payload))
+        if not self.__is_current_gw_connection(group_id, mips, generation):
+            return
         if gw_list is None:
             _LOGGER.error(
                 'refresh gw devices with group_id failed, %s, %s',
