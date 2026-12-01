@@ -374,7 +374,7 @@ class MIoTHttpClient:
     async def __mihome_api_post_async(
         self, url_path: str, data: dict,
         timeout: int = MIHOME_HTTP_API_TIMEOUT,
-        scene_request: bool = False
+        scene_request: bool = False, allow_redirects: bool = True
     ) -> dict:
         certificate_request = url_path == '/app/v2/ha/oauth/get_central_crt'
         host = self._scene_host if scene_request else self._host
@@ -382,7 +382,8 @@ class MIoTHttpClient:
         headers['Host'] = host
         async with self._session.post(
             url=f'https://{host}{url_path}', json=data,
-            headers=headers, timeout=timeout
+            headers=headers, timeout=timeout,
+            allow_redirects=allow_redirects
         ) as http_res:
             if http_res.status == 401:
                 raise MIoTHttpError(
@@ -455,7 +456,7 @@ class MIoTHttpClient:
         res_obj = await self.__mihome_api_post_async(
             url_path=('/app/appgateway/miot/appsceneservice/'
                       'AppSceneService/NewRunScene'),
-            data=data, scene_request=True)
+            data=data, scene_request=True, allow_redirects=False)
         result = res_obj.get('result')
         if not isinstance(result, bool):
             raise MIoTHttpError('invalid scene execution result')
