@@ -603,7 +603,8 @@ class MIoTClient:
             if not await self._cert.verify_ca_cert_async():
                 raise MIoTClientError('ca cert is not ready')
             refresh_time = (
-                await self._cert.user_cert_remaining_time_async() -
+                await self._cert.user_cert_remaining_time_async(
+                    did=self._entry_data['virtual_did']) -
                 MIHOME_CERT_EXPIRE_MARGIN)
             if refresh_time <= 60:
                 user_key = await self._cert.load_user_key_async()
