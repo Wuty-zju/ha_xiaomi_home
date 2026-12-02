@@ -132,6 +132,7 @@ class _MIoTSceneRoute:
     generation: int
     scene_ids: Optional[frozenset[str]] = None
     refresh: asyncio.Event = dataclass_field(default_factory=asyncio.Event)
+    valid_until: float = 0
 
 
 class CtrlMode(Enum):
@@ -708,8 +709,19 @@ class MIoTClient:
         self._scene_state_subs.pop(key, None)
 
     def __notify_manual_scene_state(self) -> None:
-        for handler in list(self._scene_state_subs.values()):
+        for key, handler in list(self._scene_state_subs.items()):
+            self.__notify_scene_observer(key, handler)
+
+    def __notify_scene_observer(
+        self, key: str, handler: Callable[[], None]
+    ) -> None:
+        if self._scene_state_subs.get(key) is not handler:
+            return
+        try:
             handler()
+        except Exception as err:  # pylint: disable=broad-exception-caught
+            _LOGGER.error('Manual scene state observer failed (%s)',
+                          type(err).__name__)
 
     def __manual_scene_local_client(
         self, scene: MIoTManualScene
@@ -725,7 +737,8 @@ class MIoTClient:
         if (client and client.mips_state and route
                 and route.client is client and route.scene_ids is not None
                 and route.generation == client.connection_generation
-                and scene.scene_id in route.scene_ids):
+                and scene.scene_id in route.scene_ids
+                and self._main_loop.time() < route.valid_until):
             return client
         return None
 
@@ -750,6 +763,8 @@ class MIoTClient:
         scene_ids: Optional[frozenset[str]]
     ) -> None:
         """Notify observers and affected scene entities of a route change."""
+        route.valid_until = (self._main_loop.time() + REFRESH_SCENES_INTERVAL
+                             if scene_ids is not None else 0)
         if route.scene_ids == scene_ids:
             return
         changed_ids = (route.scene_ids or frozenset()) ^ (
@@ -759,7 +774,7 @@ class MIoTClient:
             scene = self._manual_scenes.get(key)
             if scene is None or (scene.scene_id in changed_ids
                     and calc_group_id(scene.owner_uid, scene.home_id) == group):
-                handler()
+                self.__notify_scene_observer(key, handler)
 
     def __invalidate_scene_route(self, group: str) -> Optional[asyncio.Task]:
         if route := self._scene_routes.pop(group, None):
@@ -901,7 +916,8 @@ class MIoTClient:
                             local.exec_action_group_list_async(
                                 scene.scene_id,
                                 expected_generation=route.generation,
-                                raise_on_unqueued=True), timeout)
+                                raise_on_unqueued=True,
+                                queue_deadline=route.valid_until), timeout)
                     except MIoTMipsRequestNotQueuedError:
                         self.__scene_rpc_failed(scene, route, scene_ids)
                         local = None
