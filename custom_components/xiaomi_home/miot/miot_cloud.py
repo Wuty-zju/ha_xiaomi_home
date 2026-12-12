@@ -376,7 +376,9 @@ class MIoTHttpClient:
         timeout: int = MIHOME_HTTP_API_TIMEOUT,
         scene_request: bool = False, allow_redirects: bool = True
     ) -> dict:
-        certificate_request = url_path == '/app/v2/ha/oauth/get_central_crt'
+        private_request = 'scene' if scene_request else None
+        if url_path == '/app/v2/ha/oauth/get_central_crt':
+            private_request = 'certificate'
         host = self._scene_host if scene_request else self._host
         headers = self.__api_request_headers
         headers['Host'] = host
@@ -390,36 +392,29 @@ class MIoTHttpClient:
                     'mihome api post failed, unauthorized(401)',
                     MIoTErrorCode.CODE_HTTP_INVALID_ACCESS_TOKEN)
             if http_res.status != 200:
-                if certificate_request:
+                if private_request:
                     raise MIoTHttpError(
-                        f'certificate request failed, HTTP {http_res.status}')
-                detail = '' if scene_request else f', {url_path}, {data}'
+                        f'{private_request} request failed, '
+                        f'HTTP {http_res.status}')
                 raise MIoTHttpError(
-                    f'mihome api post failed, {http_res.status}{detail}')
+                    f'mihome api post failed, {http_res.status}, '
+                    f'{url_path}, {data}')
             try:
                 res_obj = json.loads(await http_res.text())
-            except (ValueError, UnicodeError) as err:
-                if scene_request:
-                    raise MIoTHttpError('invalid scene response') from None
-                raise err
-        if scene_request:
+            except ValueError:
+                if private_request:
+                    raise MIoTHttpError(
+                        f'invalid {private_request} response') from None
+                raise
+        if private_request:
             if (not isinstance(res_obj, dict)
                     or not isinstance(res_obj.get('code'), int)
                     or isinstance(res_obj['code'], bool)):
-                raise MIoTHttpError('invalid scene response')
+                raise MIoTHttpError(f'invalid {private_request} response')
             if res_obj['code'] != 0:
                 raise MIoTHttpError(
-                    f'scene request failed, code={res_obj["code"]}')
-            return res_obj
-        if certificate_request:
-            if (not isinstance(res_obj, dict)
-                    or not isinstance(res_obj.get('code'), int)
-                    or isinstance(res_obj['code'], bool)):
-                raise MIoTHttpError('invalid certificate response')
-            if res_obj['code'] != 0:
-                raise MIoTHttpError(
-                    f'certificate request failed, code={res_obj["code"]}')
-            _LOGGER.debug('certificate request completed')
+                    f'{private_request} request failed, code={res_obj["code"]}')
+            _LOGGER.debug('%s request completed', private_request)
             return res_obj
         if res_obj.get('code', None) != 0:
             raise MIoTHttpError(
