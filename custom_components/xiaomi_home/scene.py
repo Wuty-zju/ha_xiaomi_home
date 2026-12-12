@@ -95,13 +95,14 @@ async def async_setup_entry(
                 # A disabled scene may retain an ID now used by another entity.
                 if platform.entities.get(entity.entity_id) is entity:
                     await platform.async_remove_entity(entity.entity_id)
+        pending = scenes.keys() - entities.keys()
+        if not pending:
+            return
         registry = entity_registry.async_get(hass)
         occupied = set(registry.entities) | set(hass.states.async_entity_ids())
         added: dict[str, ManualScene] = {}
-        for key, scene in sorted(scenes.items()):
-            if key in entities:
-                continue
-            entity = ManualScene(client, key, scene, config_entry)
+        for key in sorted(pending):
+            entity = ManualScene(client, key, scenes[key], config_entry)
             existing = registry.async_get_entity_id(
                 'scene', DOMAIN, entity.unique_id)
             if existing:
@@ -120,16 +121,15 @@ async def async_setup_entry(
                     suffix += 1
             occupied.add(entity.entity_id)
             added[key] = entity
-        if added:
-            # Commit the batch only after all registry owners are checked.
-            entities.update(added)
-            # Reconcile later metadata only after registration has finished.
-            await platform.async_add_entities(added.values())
+        # Commit the batch only after all registry owners are checked.
+        entities.update(added)
+        # Reconcile later metadata only after registration has finished.
+        await platform.async_add_entities(added.values())
 
     @callback
     def schedule_sync() -> None:
         nonlocal sync_task
-        if unloaded or set(entities) == set(client.manual_scenes):
+        if unloaded or entities.keys() == client.manual_scenes.keys():
             return
         if sync_task is None or sync_task.done():
             sync_task = hass.async_create_task(sync_scenes())

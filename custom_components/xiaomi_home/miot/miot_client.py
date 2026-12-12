@@ -683,8 +683,9 @@ class MIoTClient:
             self.__request_scene_route_refresh(home.get('group_id'))
         self._scene_metadata_owners = owners
         if updated != self._manual_scenes:
+            previous = self._manual_scenes
             self._manual_scenes = updated
-            self.__notify_manual_scene_state()
+            self.__notify_manual_scene_state(previous)
         if cache_only or saved == homes:
             return
         if incomplete and homes is None:
@@ -708,8 +709,14 @@ class MIoTClient:
     def unsub_manual_scene_state(self, key: str) -> None:
         self._scene_state_subs.pop(key, None)
 
-    def __notify_manual_scene_state(self) -> None:
+    def __notify_manual_scene_state(
+        self, previous: Optional[dict[str, MIoTManualScene]] = None
+    ) -> None:
         for key, handler in list(self._scene_state_subs.items()):
+            # Keep platform and removal callbacks, even without a current scene.
+            if (previous is not None and key in previous
+                    and previous[key] == self._manual_scenes.get(key)):
+                continue
             self.__notify_scene_observer(key, handler)
 
     def __notify_scene_observer(
