@@ -851,35 +851,26 @@ class MIoTHttpClient:
         return None
 
     async def __get_prop_handler(self) -> bool:
-        props_req: set[str] = set()
-        props_buffer: list[dict] = []
         requests: dict[str, dict] = {}
 
         for key, item in self._get_prop_list.items():
             if item.get('tag', False):
                 continue
             # NOTICE: max req prop
-            if len(props_req) >= self.GET_PROP_MAX_REQ_COUNT:
+            if len(requests) >= self.GET_PROP_MAX_REQ_COUNT:
                 break
             item['tag'] = True
-            props_buffer.append(item['param'])
-            props_req.add(key)
             requests[key] = item
 
-        if not props_buffer:
+        if not requests:
             _LOGGER.error('get prop error, empty request list')
             return False
         try:
-            results = await self.get_props_async(props_buffer)
+            results = await self.get_props_async(
+                [request['param'] for request in requests.values()])
         except Exception as err:  # pylint: disable=broad-exception-caught
-            # If the batch request fails (timeout, network error, etc.), the
-            # pending futures in self._get_prop_list would otherwise stay
-            # unresolved forever. Subsequent get_prop_async calls with the
-            # same key reuse the dead future via the cache lookup at the top
-            # of get_prop_async, so the integration would never recover until
-            # restart. Fall through with empty results so the loop below
-            # drains every requested key with set_result(None).
-            _LOGGER.error('get prop batch failed, %s', err)
+            # Drain this batch so later callers cannot reuse stuck futures.
+            _LOGGER.error('get prop batch failed, %s', type(err).__name__)
             results = []
 
         for result in results if isinstance(results, list) else []:
@@ -887,28 +878,25 @@ class MIoTHttpClient:
                 continue
             key = (f'{result.get("did")}.{result.get("siid")}.'
                    f'{result.get("piid")}')
-            if key not in props_req:
-                continue
-            prop_obj = requests[key]
-            if (self._get_prop_list.get(key) is not prop_obj
+            prop_obj = requests.get(key)
+            if (prop_obj is None
+                    or self._get_prop_list.get(key) is not prop_obj
                     or not self.is_valid_prop_result(
                         result, prop_obj['param'])):
                 continue
             self._get_prop_list.pop(key)
             if not prop_obj['fut'].done():
                 prop_obj['fut'].set_result(result['value'])
-            props_req.remove(key)
+            del requests[key]
 
-        for key in props_req:
-            prop_obj = requests[key]
+        for key, prop_obj in requests.items():
             if self._get_prop_list.get(key) is not prop_obj:
                 continue
             self._get_prop_list.pop(key)
             if not prop_obj['fut'].done():
                 prop_obj['fut'].set_result(None)
-        if props_req:
-            _LOGGER.info(
-                'get prop from cloud failed, %s', props_req)
+        if requests:
+            _LOGGER.info('cloud property reads failed, count=%d', len(requests))
 
         if self._get_prop_list:
             self._get_prop_timer = self._main_loop.call_later(
