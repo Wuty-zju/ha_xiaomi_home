@@ -2205,12 +2205,21 @@ class MIoTClient:
                         group_id=group_id))))
 
     @final
+    def __complete_prop_refresh(
+        self, key: str, request: _MIoTPropertyRefresh, result: dict
+    ) -> None:
+        # A late reply must not consume a newer request for the same property.
+        if self._refresh_props_list.get(key) is request:
+            del self._refresh_props_list[key]
+            self.__on_prop_msg(params=result, ctx=None)
+
+    @final
     async def __refresh_props_from_cloud(
         self, attempted: dict[str, _MIoTPropertyRefresh], deferred: set[str],
         patch_len: int = 150
-    ) -> bool:
+    ) -> None:
         if not self._network.network_status:
-            return False
+            return
         requests = {}
         for key, request in self._refresh_props_list.items():
             if request.cloud_attempts >= REFRESH_PROPS_MAX_ATTEMPTS:
@@ -2221,119 +2230,72 @@ class MIoTClient:
             request.cloud_attempts += 1
             requests[key] = request
         if not requests:
-            return False
+            return
         if deferred:
             # Give skipped requests the next batch before retrying these reads.
             for key, request in requests.items():
                 self._refresh_props_list.pop(key)
                 self._refresh_props_list[key] = request
         attempted.update(requests)
-        succeeded = False
         try:
             results = await self._http.get_props_async(
                 params=[request.params for request in requests.values()])
-            for result in results if isinstance(results, list) else []:
-                if not isinstance(result, dict):
-                    continue
-                key = (f'{result.get("did")}|{result.get("siid")}|'
-                       f'{result.get("piid")}')
-                request = requests.get(key)
-                if (request is None
-                        or self._refresh_props_list.get(key) is not request
-                        or not MIoTHttpClient.is_valid_prop_result(
-                            result, request.params)):
-                    continue
-                self._refresh_props_list.pop(key)
-                self.__on_prop_msg(params=result, ctx=None)
-                succeeded = True
         except Exception as err:  # pylint:disable=broad-exception-caught
             _LOGGER.error('refresh props error, cloud, %s', err)
-        return succeeded
+            return
+        if not isinstance(results, list):
+            return
+        for result in results:
+            if not isinstance(result, dict):
+                continue
+            key = (f'{result.get("did")}|{result.get("siid")}|'
+                   f'{result.get("piid")}')
+            request = requests.get(key)
+            if request and MIoTHttpClient.is_valid_prop_result(
+                    result, request.params):
+                self.__complete_prop_refresh(key, request, result)
 
     @final
-    async def __refresh_props_from_gw(
+    async def __refresh_props_from_local(
         self, attempted: dict[str, _MIoTPropertyRefresh], deferred: set[str]
-    ) -> bool:
-        if self._ctrl_mode != CtrlMode.AUTO or not self._mips_local:
-            return False
+    ) -> None:
+        if (self._ctrl_mode != CtrlMode.AUTO
+                or not (self._mips_local or self._miot_lan.init_done)):
+            return
         requests = {}
-        requested_devices = set()
-        for key, request in list(self._refresh_props_list.items()):
+        reads = []
+        devices = set()
+        for key, request in self._refresh_props_list.items():
             if (key in deferred and not request.cloud_attempts
                     and request.attempts == REFRESH_PROPS_MAX_ATTEMPTS - 1):
                 # Keep the last attempt available for the first cloud batch.
                 continue
-            params = request.params
-            did = params['did']
-            device = self._device_list_gateway.get(did)
-            if (not device or not device.get('online', False)
-                    or not device.get('specv2_access', False)):
+            did = request.params['did']
+            if self._mips_local:
+                device = self._device_list_gateway.get(did, {})
+                client = self._mips_local.get(device.get('group_id'))
+                if (not device.get('online') or not device.get('specv2_access')
+                        or client is None or not client.mips_state):
+                    continue
+            elif self._device_list_lan.get(did, {}).get('online'):
+                client = self._miot_lan
+            else:
                 continue
-            mips = self._mips_local.get(device.get('group_id'))
-            if mips is None or not mips.mips_state:
-                continue
-            if did in requested_devices:
-                # A local device may only be queried once in a cycle.
+            if did in devices:
                 deferred.add(key)
                 continue
-            requested_devices.add(did)
+            devices.add(did)
             deferred.discard(key)
-            attempted[key] = request
-            requests[key] = (request, mips.get_prop_async(
-                did=did, siid=params['siid'], piid=params['piid'],
-                timeout_ms=6000))
-        results = await asyncio.gather(
-            *(item[1] for item in requests.values()), return_exceptions=True)
-        succeeded = False
-        for (key, (request, _)), result in zip(requests.items(), results):
-            if (not MIoTHttpClient.is_valid_prop_value(result)
-                    or self._refresh_props_list.get(key) is not request):
-                continue
-            self._refresh_props_list.pop(key)
-            self.__on_prop_msg(
-                params={**request.params, 'value': result}, ctx=None)
-            succeeded = True
-        return succeeded
+            requests[key] = request
+            reads.append(client.get_prop_async(
+                **request.params, timeout_ms=6000))
 
-    @final
-    async def __refresh_props_from_lan(
-        self, attempted: dict[str, _MIoTPropertyRefresh], deferred: set[str]
-    ) -> bool:
-        if (self._ctrl_mode != CtrlMode.AUTO or not self._miot_lan.init_done
-                or self._mips_local):
-            return False
-        requests = {}
-        requested_devices = set()
-        for key, request in list(self._refresh_props_list.items()):
-            if (key in deferred and not request.cloud_attempts
-                    and request.attempts == REFRESH_PROPS_MAX_ATTEMPTS - 1):
-                continue
-            params = request.params
-            did = params['did']
-            device = self._device_list_lan.get(did)
-            if not device or not device.get('online', False):
-                continue
-            if did in requested_devices:
-                deferred.add(key)
-                continue
-            requested_devices.add(did)
-            deferred.discard(key)
-            attempted[key] = request
-            requests[key] = (request, self._miot_lan.get_prop_async(
-                did=did, siid=params['siid'], piid=params['piid'],
-                timeout_ms=6000))
-        results = await asyncio.gather(
-            *(item[1] for item in requests.values()), return_exceptions=True)
-        succeeded = False
-        for (key, (request, _)), result in zip(requests.items(), results):
-            if (not MIoTHttpClient.is_valid_prop_value(result)
-                    or self._refresh_props_list.get(key) is not request):
-                continue
-            self._refresh_props_list.pop(key)
-            self.__on_prop_msg(
-                params={**request.params, 'value': result}, ctx=None)
-            succeeded = True
-        return succeeded
+        attempted.update(requests)
+        results = await asyncio.gather(*reads, return_exceptions=True)
+        for (key, request), value in zip(requests.items(), results):
+            if MIoTHttpClient.is_valid_prop_value(value):
+                self.__complete_prop_refresh(
+                    key, request, {**request.params, 'value': value})
 
     @final
     def __start_refresh_props(self) -> None:
@@ -2353,9 +2315,7 @@ class MIoTClient:
         await self.__refresh_props_from_cloud(
             attempted=attempted, deferred=deferred)
         if self._refresh_props_list:
-            await self.__refresh_props_from_gw(attempted, deferred)
-        if self._refresh_props_list:
-            await self.__refresh_props_from_lan(attempted, deferred)
+            await self.__refresh_props_from_local(attempted, deferred)
 
         # A local device gets one slot per cycle. Waiting for that slot
         # must not consume an attempt, even if the cloud batch omitted it.
