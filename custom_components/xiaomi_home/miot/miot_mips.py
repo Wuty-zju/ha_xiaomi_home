@@ -49,7 +49,6 @@ import asyncio
 import json
 import logging
 import random
-import re
 import ssl
 import struct
 import threading
@@ -181,6 +180,8 @@ class _MipsBroadcast:
     """
     handler: Callable[[str, str, Any], None]
     handler_ctx: Any
+    sub_mid: Optional[int] = None
+    confirmed: bool = False
 
     def __str__(self) -> str:
         return f'{self.topic}, {id(self.handler)}, {id(self.handler_ctx)}'
@@ -1203,6 +1204,7 @@ class MipsLocalClient(_MipsClient):
     _get_prop_timer: Optional[asyncio.TimerHandle]
     _on_dev_list_changed: Optional[Callable[[Any, list[str]], Coroutine]]
     _reply_ready: asyncio.Event
+    _pending_broadcasts: dict[int, _MipsBroadcast]
     _reply_sub_mid: Optional[int]
     _reply_generation: int
     _reply_ready_generation: Optional[int]
@@ -1225,6 +1227,7 @@ class MipsLocalClient(_MipsClient):
         self._get_prop_timer = None
         self._on_dev_list_changed = None
         self._reply_ready = asyncio.Event()
+        self._pending_broadcasts = {}
         self._reply_sub_mid = None
         self._reply_generation = 0
         self._reply_ready_generation = None
@@ -1615,28 +1618,28 @@ class MipsLocalClient(_MipsClient):
         self, topic: str, handler: Callable[[str, str, Any], None],
         handler_ctx: Any
     ) -> None:
-        sub_topic: str = f'{self._did}/{topic}'
-        if not self._msg_matcher.get(sub_topic):
-            sub_bc: _MipsBroadcast = _MipsBroadcast(
-                topic=sub_topic, handler=handler,
-                handler_ctx=handler_ctx)
-            self._msg_matcher[sub_topic] = sub_bc
+        sub_topic = f'{self._did}/{topic}'
+        broadcast = self._msg_matcher.get(sub_topic)
+        if broadcast is None:
+            broadcast = _MipsBroadcast(sub_topic, handler, handler_ctx)
+            self._msg_matcher[sub_topic] = broadcast
+        if not broadcast.confirmed:
             self._mips_sub_internal(topic=f'master/{topic}')
-        else:
-            self.log_debug(f'mips re-reg broadcast, {sub_topic}')
 
-    def __unreg_broadcast(self, topic) -> None:
-        # Central hub gateway needs to add prefix
-        unsub_topic: str = f'{self._did}/{topic}'
-        if self._msg_matcher.get(unsub_topic):
-            del self._msg_matcher[unsub_topic]
-            self._mips_unsub_internal(
-                topic=re.sub(f'^{self._did}', 'master', unsub_topic))
+    def __unreg_broadcast(self, topic: str) -> None:
+        sub_topic = f'{self._did}/{topic}'
+        broadcast = self._msg_matcher.get(sub_topic)
+        if broadcast is not None:
+            if broadcast.sub_mid is not None:
+                self._pending_broadcasts.pop(broadcast.sub_mid, None)
+            del self._msg_matcher[sub_topic]
+            self._mips_unsub_internal(topic=f'master/{topic}')
 
     @final
     def _on_mips_connect(self, rc: int, props: dict) -> None:
         self.log_debug('__on_mips_connect_handler')
         self._reply_generation += 1
+        self._pending_broadcasts.clear()
         self._reply_sub_mid = None
         self._reply_ready_generation = None
         self.main_loop.call_soon_threadsafe(
@@ -1645,16 +1648,16 @@ class MipsLocalClient(_MipsClient):
         self._mips_sub_internal(f'{self._did}/#')
         # Sub device list change
         self._mips_sub_internal('master/appMsg/devListChange')
-        # Do not need to subscribe api topics, for they are covered by did/#
-        # Sub api topic.
-        # Sub broadcast topic
-        for topic, _ in list(self._msg_matcher.iter_all_nodes()):
-            self._mips_sub_internal(
-                topic=re.sub(f'^{self._did}', 'master', topic))
+        # A new connection must confirm its own broadcast subscriptions.
+        for topic, broadcast in self._msg_matcher.iter_all_nodes():
+            broadcast.confirmed = False
+            broadcast.sub_mid = None
+            self._mips_sub_internal('master/' + topic.split('/', 1)[1])
 
     @final
     def _on_mips_disconnect(self, rc: int, props: dict) -> None:
         self._reply_generation += 1
+        self._pending_broadcasts.clear()
         self._reply_sub_mid = None
         self._reply_ready_generation = None
         self.main_loop.call_soon_threadsafe(
@@ -1670,21 +1673,41 @@ class MipsLocalClient(_MipsClient):
             (self._reply_ready.set if ready else self._reply_ready.clear)()
 
     def _on_mips_subscribe_requested(self, topic: str, mid: int) -> None:
+        # The MQTT packet identifier can be reused for a different filter.
+        if previous := self._pending_broadcasts.pop(mid, None):
+            previous.sub_mid = None
+        if mid == self._reply_sub_mid:
+            self._reply_sub_mid = None
         if topic == f'{self._did}/#':
             self._reply_sub_mid = mid
+        elif topic.startswith('master/appMsg/notify/'):
+            broadcast = self._msg_matcher.get(
+                f'{self._did}/{topic.removeprefix("master/")}')
+            if broadcast is not None:
+                # Only the latest request for this filter can confirm it.
+                if broadcast.sub_mid is not None:
+                    self._pending_broadcasts.pop(broadcast.sub_mid, None)
+                broadcast.sub_mid = mid
+                self._pending_broadcasts[mid] = broadcast
 
     def _on_mips_subscribe(
         self, client, user_data, mid, reason_codes, props=None
     ) -> None:
-        if (client is not self._mqtt or self._reply_sub_mid is None
-                or mid != self._reply_sub_mid):
+        if client is not self._mqtt:
             return
-        # A later subscription may reuse the same packet identifier.
-        self._reply_sub_mid = None
         codes = [getattr(code, 'value', code) for code in reason_codes]
         ready = bool(codes) and all(
             isinstance(code, int) and not isinstance(code, bool)
             and 0 <= code < 128 for code in codes)
+        broadcast = self._pending_broadcasts.pop(mid, None)
+        if broadcast is not None:
+            broadcast.sub_mid = None
+            broadcast.confirmed = ready
+            return
+        if self._reply_sub_mid is None or mid != self._reply_sub_mid:
+            return
+        # A later subscription may reuse the same packet identifier.
+        self._reply_sub_mid = None
         self._reply_ready_generation = self._reply_generation if ready else None
         self.log_debug(
             f'mips reply subscription acknowledgement, '

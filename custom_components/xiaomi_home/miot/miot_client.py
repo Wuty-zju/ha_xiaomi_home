@@ -1487,37 +1487,33 @@ class MIoTClient:
                 self.refresh_user_cert_async()))
 
     @final
+    def __subscription_client(
+        self, source: str
+    ) -> Optional[MipsCloudClient | MIoTLan | MipsLocalClient]:
+        if source == 'cloud':
+            return self._mips_cloud
+        if source == 'lan':
+            return self._miot_lan
+        return self._mips_local.get(source)
+
+    @final
     def __unsub_from(self, sub_from: str, did: str) -> None:
-        mips: Any = None
-        if sub_from == 'cloud':
-            mips = self._mips_cloud
-        elif sub_from == 'lan':
-            mips = self._miot_lan
-        elif sub_from in self._mips_local:
-            mips = self._mips_local[sub_from]
-        if mips is not None:
-            try:
-                mips.unsub_prop(did=did)
-                mips.unsub_event(did=did)
-            except RuntimeError as e:
-                if 'Event loop is closed' in str(e):
-                    # Ignore unsub exception when loop is closed
-                    pass
-                else:
-                    raise
+        client = self.__subscription_client(sub_from)
+        if client is None:
+            return
+        try:
+            client.unsub_prop(did=did)
+            client.unsub_event(did=did)
+        except RuntimeError as err:
+            if 'Event loop is closed' not in str(err):
+                raise
 
     @final
     def __sub_from(self, sub_from: str, did: str) -> None:
-        mips = None
-        if sub_from == 'cloud':
-            mips = self._mips_cloud
-        elif sub_from == 'lan':
-            mips = self._miot_lan
-        elif sub_from in self._mips_local:
-            mips = self._mips_local[sub_from]
-        if mips is not None:
-            mips.sub_prop(did=did, handler=self.__on_prop_msg)
-            mips.sub_event(did=did, handler=self.__on_event_msg)
+        client = self.__subscription_client(sub_from)
+        if client is not None:
+            client.sub_prop(did=did, handler=self.__on_prop_msg)
+            client.sub_event(did=did, handler=self.__on_event_msg)
 
     @final
     def __update_device_msg_sub(self, did: str) -> None:
@@ -1545,14 +1541,15 @@ class MIoTClient:
             and self._device_list_cloud[did].get('online', False)
         ):
             from_new = 'cloud'
-        if (from_new == from_old) and (from_new=='cloud' or from_new=='lan'):
-            # No need to update
+        if from_new == from_old:
+            # The same group may have a new client or an unconfirmed filter.
+            if from_new and from_new in self._mips_local:
+                self.__sub_from(from_new, did)
             return
-        # Unsub old
         if from_old:
             self.__unsub_from(from_old, did)
-        # Sub new
-        self.__sub_from(from_new, did)
+        if from_new:
+            self.__sub_from(from_new, did)
         self._sub_source_list[did] = from_new
         _LOGGER.info(
             'device sub changed, %s, from %s to %s', did, from_old, from_new)
