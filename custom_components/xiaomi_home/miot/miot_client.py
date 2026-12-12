@@ -1229,14 +1229,7 @@ class MIoTClient:
                     'code', MIoTErrorCode.CODE_MIPS_INVALID_RESULT.value)
                 if rc in [0, 1]:
                     return True
-                if rc in [-704010000, -704042011]:
-                    # Device remove or offline
-                    _LOGGER.error('device may be removed or offline, %s', did)
-                    self._main_loop.create_task(
-                        await self.__refresh_cloud_device_with_dids_async(
-                            dids=[did]))
-                raise MIoTClientError(
-                    self.__get_exec_error_with_rc(rc=rc))
+                await self.__raise_cloud_device_error(did, rc)
 
         # Show error message
         raise MIoTClientError(
@@ -1349,14 +1342,7 @@ class MIoTClient:
                     'code', MIoTErrorCode.CODE_MIPS_INVALID_RESULT.value)
                 if rc in [0, 1]:
                     return result.get('out', [])
-                if rc in [-704010000, -704042011]:
-                    # Device remove or offline
-                    _LOGGER.error('device removed or offline, %s', did)
-                    self._main_loop.create_task(
-                        await self.__refresh_cloud_device_with_dids_async(
-                            dids=[did]))
-                raise MIoTClientError(
-                    self.__get_exec_error_with_rc(rc=rc))
+                await self.__raise_cloud_device_error(did, rc)
         # TODO: Show error message
         _LOGGER.error(
             'client action failed, %s.%d.%d', did, siid, aiid)
@@ -1453,6 +1439,16 @@ class MIoTClient:
             if did_tag == d_tag:
                 await self.remove_device_async(did)
                 break
+
+    async def __raise_cloud_device_error(self, did: str, rc: int) -> None:
+        if rc in (-704010000, -704042011):
+            # A failed status refresh must not mask the original device error.
+            try:
+                await self.__refresh_cloud_device_with_dids_async(dids=[did])
+            except (MIoTError, ClientError, OSError, ValueError) as err:
+                _LOGGER.debug('Cloud device refresh failed (%s)',
+                              type(err).__name__)
+        raise MIoTClientError(self.__get_exec_error_with_rc(rc=rc))
 
     def __get_exec_error_with_rc(self, rc: int) -> str:
         err_msg: str = self._i18n.translate(
