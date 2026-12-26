@@ -1080,24 +1080,23 @@ class MIoTClient:
             # Determine whether to update token
             refresh_time = int(auth_info['expires_ts'] - time.time())
             if refresh_time <= 60:
-                valid_auth_info = await self._oauth.refresh_access_token_async(
+                auth_info = await self._oauth.refresh_access_token_async(
                     refresh_token=auth_info['refresh_token'])
-                auth_info = valid_auth_info
+                refresh_time = int(auth_info['expires_ts'] - time.time())
+                if refresh_time <= 0:
+                    raise MIoTClientError('invalid expires time')
                 # Update http token
                 self._http.update_http_header(
-                    access_token=valid_auth_info['access_token'])
+                    access_token=auth_info['access_token'])
                 # Update mips cloud token
                 self._mips_cloud.update_access_token(
-                    access_token=valid_auth_info['access_token'])
+                    access_token=auth_info['access_token'])
                 # Update storage
                 if not await self._storage.update_user_config_async(
                         uid=self._uid, cloud_server=self._cloud_server,
                         config={'auth_info': auth_info}):
                     raise MIoTClientError('update_user_config_async error')
-                _LOGGER.info('refresh oauth info, get new access_token')
-                refresh_time = int(auth_info['expires_ts'] - time.time())
-                if refresh_time <= 0:
-                    raise MIoTClientError('invalid expires time')
+                _LOGGER.info('OAuth credentials updated')
             self.__show_client_error_notify(None, 'oauth_info')
             self.__request_refresh_auth_info(refresh_time)
 

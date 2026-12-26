@@ -78,11 +78,11 @@ def is_valid_prop_value(value: Any) -> bool:
             or isinstance(value, float) and math.isfinite(value))
 
 
-def is_successful_reply(reply: Any) -> bool:
+def is_successful_reply(reply: Any, *, require_code: bool = False) -> bool:
     """Check the RPC envelope, separate from the operation's result code."""
     if not isinstance(reply, dict) or 'error' in reply:
         return False
-    code = reply.get('code', 0)
+    code = reply.get('code', None if require_code else 0)
     return isinstance(code, int) and not isinstance(code, bool) and code == 0
 
 
@@ -90,8 +90,7 @@ def is_valid_prop_result(
     result: Any, params: dict, *, allow_partial: bool = False
 ) -> bool:
     """Only a correlated local read may omit identity fields or code."""
-    if (not is_successful_reply(result)
-            or (not allow_partial and 'code' not in result)):
+    if not is_successful_reply(result, require_code=not allow_partial):
         return False
     for key in ('did', 'siid', 'piid'):
         if allow_partial and key not in result:

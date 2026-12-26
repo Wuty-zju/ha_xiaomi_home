@@ -57,7 +57,7 @@ from urllib.parse import urlencode
 import aiohttp
 
 # pylint: disable=relative-beyond-top-level
-from .common import calc_group_id, is_valid_prop_result
+from .common import calc_group_id, is_successful_reply, is_valid_prop_result
 from .const import (
     UNSUPPORTED_MODELS,
     SEPARATED_SHARED_GROUP_ID,
@@ -198,22 +198,24 @@ class MIoTOauthClient:
             self._session,
             f'https://{self._oauth_host}/app/v2/ha/oauth/get_token',
             {'data': json.dumps(data)}, self._user_agent, token_request=True)
-        if (
-            not res_obj
-            or res_obj.get('code', None) != 0
-            or not isinstance(res_obj.get('result'), dict)
-            or not all(
-                key in res_obj['result']
-                for key in ['access_token', 'refresh_token', 'expires_in'])
-        ):
+        auth = res_obj.get('result')
+        if (not is_successful_reply(res_obj, require_code=True)
+                or not isinstance(auth, dict)
+                or any(not isinstance(auth.get(key), str)
+                       or not auth[key].strip()
+                       for key in ('access_token', 'refresh_token'))):
             raise MIoTOauthError('invalid http response')
-
-        return {
-            **res_obj['result'],
-            'expires_ts': int(
-                time.time() +
-                (res_obj['result'].get('expires_in', 0)*TOKEN_EXPIRES_TS_RATIO))
-        }
+        lifetime = auth.get('expires_in')
+        if type(lifetime) not in (int, float) or lifetime <= 0:
+            raise MIoTOauthError('invalid token lifetime')
+        now = time.time()
+        try:
+            expires = int(now + lifetime*TOKEN_EXPIRES_TS_RATIO)
+        except (ValueError, OverflowError):
+            raise MIoTOauthError('invalid token lifetime') from None
+        if expires <= now:
+            raise MIoTOauthError('invalid token lifetime')
+        return {**auth, 'expires_ts': expires}
 
     async def get_access_token_async(self, code: str) -> dict:
         """get access token by authorization code
@@ -462,7 +464,8 @@ class MIoTHttpClient:
             {'clientId': self._client_id, 'token': self._access_token},
             self._user_agent)
         profile = res_obj.get('data')
-        if (res_obj.get('code') != 0 or not isinstance(profile, dict)
+        if (not is_successful_reply(res_obj, require_code=True)
+                or not isinstance(profile, dict)
                 or 'miliaoNick' not in profile):
             raise MIoTOauthError('invalid http response')
         return profile
