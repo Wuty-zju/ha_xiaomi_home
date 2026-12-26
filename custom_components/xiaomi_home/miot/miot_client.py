@@ -1177,73 +1177,50 @@ class MIoTClient:
                 error, traceback.format_exc())
         return False
 
+    def __local_device_client(
+        self, did: str
+    ) -> Optional[MipsLocalClient | MIoTLan]:
+        """Select a ready local transport for this device before dispatch."""
+        if self._ctrl_mode != CtrlMode.AUTO:
+            return None
+        device = self._device_list_gateway.get(did, {})
+        if device.get('online') and device.get('specv2_access'):
+            gateway = self._mips_local.get(device.get('group_id'))
+            if gateway and gateway.mips_state:
+                return gateway
+        if (self._miot_lan.init_done
+                and self._device_list_lan.get(did, {}).get('online')):
+            return self._miot_lan
+        return None
+
+    def __control_client(
+        self, did: str
+    ) -> MipsLocalClient | MIoTLan | MIoTHttpClient:
+        """Select once. Never replay a write or action on another channel."""
+        if did not in self._device_list_cache:
+            raise MIoTClientError(f'did not exist, {did}')
+        local = self.__local_device_client(did)
+        if local is not None:
+            return local
+        if self._device_list_cloud.get(did, {}).get('online'):
+            return self._http
+        raise MIoTClientError(self.__get_exec_error_with_rc(rc=-10007))
+
     async def set_prop_async(
         self, did: str, siid: int, piid: int, value: Any
     ) -> bool:
-        if did not in self._device_list_cache:
-            raise MIoTClientError(f'did not exist, {did}')
-        # Priority local control
-        if self._ctrl_mode == CtrlMode.AUTO:
-            # Gateway control
-            device_gw = self._device_list_gateway.get(did, None)
-            if (
-                device_gw and device_gw.get('online', False)
-                and device_gw.get('specv2_access', False)
-                and 'group_id' in device_gw
-            ):
-                mips = self._mips_local.get(device_gw['group_id'], None)
-                if mips is None:
-                    _LOGGER.error(
-                        'no gateway route, %s, try control through cloud',
-                        device_gw)
-                else:
-                    result = await mips.set_prop_async(
-                        did=did, siid=siid, piid=piid, value=value)
-                    _LOGGER.debug(
-                        'gateway set prop, %s.%d.%d, %s -> %s',
-                        did, siid, piid, value, result)
-                    rc = (result or {}).get(
-                        'code', MIoTErrorCode.CODE_MIPS_INVALID_RESULT.value)
-                    if rc in [0, 1]:
-                        return True
-                    raise MIoTClientError(
-                        self.__get_exec_error_with_rc(rc=rc))
-            # Lan control
-            device_lan = self._device_list_lan.get(did, None)
-            if device_lan and device_lan.get('online', False):
-                result = await self._miot_lan.set_prop_async(
-                    did=did, siid=siid, piid=piid, value=value)
-                _LOGGER.debug(
-                    'lan set prop, %s.%d.%d, %s -> %s',
-                    did, siid, piid, value, result)
-                rc = (result or {}).get(
-                    'code', MIoTErrorCode.CODE_MIPS_INVALID_RESULT.value)
-                if rc in [0, 1]:
-                    return True
-                raise MIoTClientError(
-                    self.__get_exec_error_with_rc(rc=rc))
-
-        # Cloud control
-        device_cloud = self._device_list_cloud.get(did, None)
-        if device_cloud and device_cloud.get('online', False):
-            result = await self._http.set_prop_async(
-                params=[
-                    {'did': did, 'siid': siid, 'piid': piid, 'value': value}
-                ])
-            _LOGGER.debug(
-                'cloud set prop, %s.%d.%d, %s -> %s',
-                did, siid, piid, value, result)
-            if result and len(result) == 1:
-                rc = result[0].get(
-                    'code', MIoTErrorCode.CODE_MIPS_INVALID_RESULT.value)
-                if rc in [0, 1]:
-                    return True
-                await self.__raise_cloud_device_error(did, rc)
-
-        # Show error message
-        raise MIoTClientError(
-            f'{self._i18n.translate("miot.client.device_exec_error")}, '
-            f'{self._i18n.translate("error.common.-10007")}')
+        client = self.__control_client(did)
+        if client is self._http:
+            results = await self._http.set_prop_async(params=[
+                {'did': did, 'siid': siid, 'piid': piid, 'value': value}])
+            result = (results[0] if isinstance(results, list)
+                      and len(results) == 1 else None)
+        else:
+            result = await client.set_prop_async(
+                did=did, siid=siid, piid=piid, value=value)
+        await self.__check_control_result(
+            did, result, cloud=client is self._http)
+        return True
 
     def request_refresh_prop(
         self, did: str, siid: int, piid: int
@@ -1278,84 +1255,20 @@ class MIoTClient:
             _LOGGER.error(
                 'client get prop from cloud error, %s, %s',
                 err, traceback.format_exc())
-        if self._ctrl_mode == CtrlMode.AUTO:
-            # Central hub gateway
-            device_gw = self._device_list_gateway.get(did, None)
-            if (
-                device_gw and device_gw.get('online', False)
-                and device_gw.get('specv2_access', False)
-                and 'group_id' in device_gw
-            ):
-                mips = self._mips_local.get(device_gw['group_id'], None)
-                if mips is None:
-                    _LOGGER.error('no gw route, %s', device_gw)
-                else:
-                    return await mips.get_prop_async(
-                        did=did, siid=siid, piid=piid)
-            # Lan
-            device_lan = self._device_list_lan.get(did, None)
-            if device_lan and device_lan.get('online', False):
-                return await self._miot_lan.get_prop_async(
-                    did=did, siid=siid, piid=piid)
-        # _LOGGER.error(
-        #     'client get prop failed, no-link, %s.%d.%d', did, siid, piid)
+        local = self.__local_device_client(did)
+        if local is not None:
+            return await local.get_prop_async(did=did, siid=siid, piid=piid)
         return None
 
     async def action_async(
         self, did: str, siid: int, aiid: int, in_list: list
     ) -> list:
-        if did not in self._device_list_cache:
-            raise MIoTClientError(f'did not exist, {did}')
-
-        device_gw = self._device_list_gateway.get(did, None)
-        # Priority local control
-        if self._ctrl_mode == CtrlMode.AUTO:
-            if (
-                device_gw and device_gw.get('online', False)
-                and device_gw.get('specv2_access', False)
-                and 'group_id' in device_gw
-            ):
-                mips = self._mips_local.get(
-                    device_gw['group_id'], None)
-                if mips is None:
-                    _LOGGER.error('no gw route, %s', device_gw)
-                else:
-                    result = await mips.action_async(
-                        did=did, siid=siid, aiid=aiid, in_list=in_list)
-                    rc = (result or {}).get(
-                        'code', MIoTErrorCode.CODE_MIPS_INVALID_RESULT.value)
-                    if rc in [0, 1]:
-                        return result.get('out', [])
-                    raise MIoTClientError(
-                        self.__get_exec_error_with_rc(rc=rc))
-            # Lan control
-            device_lan = self._device_list_lan.get(did, None)
-            if device_lan and device_lan.get('online', False):
-                result = await self._miot_lan.action_async(
-                    did=did, siid=siid, aiid=aiid, in_list=in_list)
-                _LOGGER.debug(
-                    'lan action, %s, %s, %s -> %s', did, siid, aiid, result)
-                rc = (result or {}).get(
-                    'code', MIoTErrorCode.CODE_MIPS_INVALID_RESULT.value)
-                if rc in [0, 1]:
-                    return result.get('out', [])
-                raise MIoTClientError(
-                    self.__get_exec_error_with_rc(rc=rc))
-        # Cloud control
-        device_cloud = self._device_list_cloud.get(did, None)
-        if device_cloud and device_cloud.get('online', False):
-            result: dict = await self._http.action_async(
-                did=did, siid=siid, aiid=aiid, in_list=in_list)
-            if result:
-                rc = result.get(
-                    'code', MIoTErrorCode.CODE_MIPS_INVALID_RESULT.value)
-                if rc in [0, 1]:
-                    return result.get('out', [])
-                await self.__raise_cloud_device_error(did, rc)
-        # TODO: Show error message
-        _LOGGER.error(
-            'client action failed, %s.%d.%d', did, siid, aiid)
-        return []
+        client = self.__control_client(did)
+        result = await client.action_async(
+            did=did, siid=siid, aiid=aiid, in_list=in_list)
+        await self.__check_control_result(
+            did, result, cloud=client is self._http)
+        return result.get('out', [])
 
     def sub_prop(
         self, did: str, handler: Callable[[dict, Any], None],
@@ -1449,8 +1362,15 @@ class MIoTClient:
                 await self.remove_device_async(did)
                 break
 
-    async def __raise_cloud_device_error(self, did: str, rc: int) -> None:
-        if rc in (-704010000, -704042011):
+    async def __check_control_result(
+        self, did: str, result: Optional[dict], *, cloud: bool
+    ) -> None:
+        rc = result.get('code') if isinstance(result, dict) else None
+        if not isinstance(rc, int) or isinstance(rc, bool):
+            rc = MIoTErrorCode.CODE_MIPS_INVALID_RESULT.value
+        if rc in (0, 1):
+            return
+        if cloud and rc in (-704010000, -704042011):
             # A failed status refresh must not mask the original device error.
             try:
                 await self.__refresh_cloud_device_with_dids_async(dids=[did])
@@ -2280,15 +2200,8 @@ class MIoTClient:
                 # Keep the last attempt available for the first cloud batch.
                 continue
             did = request.params['did']
-            if self._mips_local:
-                device = self._device_list_gateway.get(did, {})
-                client = self._mips_local.get(device.get('group_id'))
-                if (not device.get('online') or not device.get('specv2_access')
-                        or client is None or not client.mips_state):
-                    continue
-            elif self._device_list_lan.get(did, {}).get('online'):
-                client = self._miot_lan
-            else:
+            client = self.__local_device_client(did)
+            if client is None:
                 continue
             if did in devices:
                 deferred.add(key)
