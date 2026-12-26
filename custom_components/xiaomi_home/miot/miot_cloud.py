@@ -343,43 +343,51 @@ class MIoTHttpClient:
             'User-Agent': self._user_agent,
         }
 
+    @staticmethod
+    async def __read_api_response(
+        response: aiohttp.ClientResponse, operation: str
+    ) -> dict:
+        """Report status only. Device lists can contain credentials."""
+        if response.status == 401:
+            raise MIoTHttpError(
+                f'{operation} request failed, unauthorized(401)',
+                MIoTErrorCode.CODE_HTTP_INVALID_ACCESS_TOKEN)
+        if response.status != 200:
+            raise MIoTHttpError(
+                f'{operation} request failed, HTTP {response.status}')
+        try:
+            data = json.loads(await response.text())
+        except ValueError:
+            raise MIoTHttpError(f'invalid {operation} response') from None
+        if (not isinstance(data, dict) or 'error' in data
+                or not isinstance(data.get('code'), int)
+                or isinstance(data['code'], bool)):
+            raise MIoTHttpError(f'invalid {operation} response')
+        if data['code'] != 0:
+            raise MIoTHttpError(
+                f'{operation} request failed, code={data["code"]}')
+        _LOGGER.debug('%s request completed', operation)
+        return data
+
     # pylint: disable=unused-private-member
     async def __mihome_api_get_async(
         self, url_path: str, params: dict,
         timeout: int = MIHOME_HTTP_API_TIMEOUT
     ) -> dict:
-        http_res = await self._session.get(
-            url=f'{self._base_url}{url_path}',
-            params=params,
-            headers=self.__api_request_headers,
-            timeout=timeout)
-        if http_res.status == 401:
-            raise MIoTHttpError(
-                'mihome api get failed, unauthorized(401)',
-                MIoTErrorCode.CODE_HTTP_INVALID_ACCESS_TOKEN)
-        if http_res.status != 200:
-            raise MIoTHttpError(
-                f'mihome api get failed, {http_res.status}, '
-                f'{url_path}, {params}')
-        res_str = await http_res.text()
-        res_obj: dict = json.loads(res_str)
-        if res_obj.get('code', None) != 0:
-            raise MIoTHttpError(
-                f'invalid response code, {res_obj.get("code",None)}, '
-                f'{res_obj.get("message","")}')
-        _LOGGER.debug(
-            'mihome api get, %s%s, %s -> %s',
-            self._base_url, url_path, params, res_obj)
-        return res_obj
+        async with self._session.get(
+            url=f'{self._base_url}{url_path}', params=params,
+            headers=self.__api_request_headers, timeout=timeout
+        ) as response:
+            return await self.__read_api_response(response, 'mihome GET')
 
     async def __mihome_api_post_async(
         self, url_path: str, data: dict,
         timeout: int = MIHOME_HTTP_API_TIMEOUT,
         scene_request: bool = False, allow_redirects: bool = True
     ) -> dict:
-        private_request = 'scene' if scene_request else None
+        operation = 'scene' if scene_request else 'mihome POST'
         if url_path == '/app/v2/ha/oauth/get_central_crt':
-            private_request = 'certificate'
+            operation = 'certificate'
         host = self._scene_host if scene_request else self._host
         headers = self.__api_request_headers
         headers['Host'] = host
@@ -387,44 +395,8 @@ class MIoTHttpClient:
             url=f'https://{host}{url_path}', json=data,
             headers=headers, timeout=timeout,
             allow_redirects=allow_redirects
-        ) as http_res:
-            if http_res.status == 401:
-                raise MIoTHttpError(
-                    'mihome api post failed, unauthorized(401)',
-                    MIoTErrorCode.CODE_HTTP_INVALID_ACCESS_TOKEN)
-            if http_res.status != 200:
-                if private_request:
-                    raise MIoTHttpError(
-                        f'{private_request} request failed, '
-                        f'HTTP {http_res.status}')
-                raise MIoTHttpError(
-                    f'mihome api post failed, {http_res.status}, '
-                    f'{url_path}, {data}')
-            try:
-                res_obj = json.loads(await http_res.text())
-            except ValueError:
-                if private_request:
-                    raise MIoTHttpError(
-                        f'invalid {private_request} response') from None
-                raise
-        if private_request:
-            if (not isinstance(res_obj, dict)
-                    or not isinstance(res_obj.get('code'), int)
-                    or isinstance(res_obj['code'], bool)):
-                raise MIoTHttpError(f'invalid {private_request} response')
-            if res_obj['code'] != 0:
-                raise MIoTHttpError(
-                    f'{private_request} request failed, code={res_obj["code"]}')
-            _LOGGER.debug('%s request completed', private_request)
-            return res_obj
-        if res_obj.get('code', None) != 0:
-            raise MIoTHttpError(
-                f'invalid response code, {res_obj.get("code",None)}, '
-                f'{res_obj.get("message","")}')
-        _LOGGER.debug(
-            'mihome api post, %s%s, %s -> %s',
-            self._base_url, url_path, data, res_obj)
-        return res_obj
+        ) as response:
+            return await self.__read_api_response(response, operation)
 
     async def get_manual_scenes_async(
         self, owner_uid: str, home_id: str
@@ -504,14 +476,14 @@ class MIoTHttpClient:
         for home in res_obj['result']['info']:
             if 'id' not in home:
                 _LOGGER.error(
-                    'get dev room page error, invalid home, %s', home)
+                    'get dev room page error, invalid home')
                 continue
             home_list[str(home['id'])] = {'dids': home.get(
                 'dids', None) or [], 'room_info': {}}
             for room in home.get('roomlist', []):
                 if 'id' not in room:
                     _LOGGER.error(
-                        'get dev room page error, invalid room, %s', room)
+                        'get dev room page error, invalid room')
                     continue
                 home_list[str(home['id'])]['room_info'][str(room['id'])] = {
                     'dids': room.get('dids', None) or []}
@@ -601,7 +573,7 @@ class MIoTHttpClient:
             for device_source in ['homelist', 'share_home_list']:
                 for home_id, info in more_list.items():
                     if home_id not in home_infos[device_source]:
-                        _LOGGER.info('unknown home, %s, %s', home_id, info)
+                        _LOGGER.info('unknown home in device list')
                         continue
                     home_infos[device_source][home_id]['dids'].extend(
                         info['dids'])
@@ -650,12 +622,10 @@ class MIoTHttpClient:
             urn = device.get('spec_type', None)
             model = device.get('model', None)
             if did is None or name is None:
-                _LOGGER.info(
-                    'invalid device, cloud, %s', device)
+                _LOGGER.info('cloud device missing id or name')
                 continue
             if urn is None or model is None:
-                _LOGGER.info(
-                    'missing the urn|model field, cloud, %s', device)
+                _LOGGER.info('cloud device missing urn or model')
                 continue
             if did.startswith('miwifi.'):
                 # The miwifi.* routers defined SPEC functions, but none of them

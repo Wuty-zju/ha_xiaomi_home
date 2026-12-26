@@ -439,9 +439,6 @@ class XiaomiMihomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         # 1: Init miot_oauth, generate auth url
         try:
             if not self._miot_oauth:
-                _LOGGER.info(
-                    'async_step_oauth, redirect_url: %s',
-                    self._oauth_redirect_url_full)
                 self._system_info = await get_system_info_str(self.hass)
                 miot_oauth = MIoTOauthClient(
                     client_id=OAUTH2_CLIENT_ID,
@@ -456,8 +453,6 @@ class XiaomiMihomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     miot_oauth.state)
                 self.hass.data[DOMAIN][self._virtual_did]['i18n'] = (
                     self._miot_i18n)
-                _LOGGER.info(
-                    'async_step_oauth, oauth_url: %s', self._cc_oauth_auth_url)
                 webhook_async_unregister(
                     self.hass, webhook_id=self._virtual_did)
                 webhook_async_register(
@@ -474,13 +469,10 @@ class XiaomiMihomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     self._cc_fut_oauth_code = self._main_loop.create_future()
                     self.hass.data[DOMAIN][self._virtual_did][
                         'fut_oauth_code'] = self._cc_fut_oauth_code
-                _LOGGER.info(
-                    'async_step_oauth, webhook.async_register: %s',
-                    self._virtual_did)
                 self._miot_oauth = miot_oauth
         except Exception as err:  # pylint: disable=broad-exception-caught
             _LOGGER.error(
-                'async_step_oauth, %s, %s', err, traceback.format_exc())
+                'OAuth setup failed, %s', type(err).__name__)
             return self.async_show_progress_done(next_step_id='oauth_error')
 
         # 2: show OAuth2 loading page
@@ -489,7 +481,7 @@ class XiaomiMihomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 self.__check_oauth_async())
         if self._cc_task_oauth.done():
             if (error := self._cc_task_oauth.exception()):
-                _LOGGER.error('task_oauth exception, %s', error)
+                _LOGGER.error('OAuth task failed, %s', type(error).__name__)
                 self._cc_config_rc = str(error)
                 return self.async_show_progress_done(next_step_id='oauth_error')
             if self._miot_oauth:
@@ -544,7 +536,7 @@ class XiaomiMihomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     _LOGGER.error('get nick name failed')
             except Exception as err:
                 _LOGGER.error(
-                    'get_access_token, %s, %s', err, traceback.format_exc())
+                    'token exchange failed, %s', type(err).__name__)
                 raise MIoTConfigError('get_token_error') from err
 
         # TASK 3: Get home info
@@ -553,7 +545,6 @@ class XiaomiMihomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 raise MIoTConfigError('http_client_error')
             self._cc_home_info = (
                 await self._miot_http.get_devices_async())
-            _LOGGER.info('get_homeinfos response: %s', self._cc_home_info)
             self._uid = self._cc_home_info['uid']
             if self._uid == self._nick_name:
                 self._nick_name = DEFAULT_NICK_NAME
@@ -565,7 +556,7 @@ class XiaomiMihomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 raise MIoTError('miot_storage.update_user_config_async error')
         except Exception as err:
             _LOGGER.error(
-                'get_homeinfos error, %s, %s', err, traceback.format_exc())
+                'home discovery failed, %s', type(err).__name__)
             raise MIoTConfigError('get_homeinfo_error') from err
 
         # TASK 4: Abort if unique_id configured
@@ -647,13 +638,10 @@ class XiaomiMihomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                                 cert=crt_str):
                             raise MIoTError('update_user_cert_async failed')
                         self._cc_user_cert_done = True
-                        _LOGGER.info(
-                            'get mihome cert success, %s, %s',
-                            self._uid, self._virtual_did)
+                        _LOGGER.info('user certificate updated')
                 except Exception as err:
                     _LOGGER.error(
-                        'get user cert error, %s, %s',
-                        err, traceback.format_exc())
+                        'certificate request failed, %s', type(err).__name__)
                     raise MIoTConfigError('get_cert_error') from err
 
         # Auth success, unregister oauth webhook
@@ -661,9 +649,6 @@ class XiaomiMihomeConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if self._miot_http:
             await self._miot_http.deinit_async()
             self._miot_http = None
-        _LOGGER.info(
-            '__check_oauth_async, webhook.async_unregister: %s',
-            self._virtual_did)
 
     # Show setup error message
     async def async_step_oauth_error(self, user_input=None):
@@ -1231,8 +1216,6 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     self._miot_oauth.state)
                 self.hass.data[DOMAIN][self._virtual_did]['i18n'] = (
                     self._miot_i18n)
-                _LOGGER.info(
-                    'async_step_oauth, oauth_url: %s', self._cc_oauth_auth_url)
                 webhook_async_unregister(
                     self.hass, webhook_id=self._virtual_did)
                 webhook_async_register(
@@ -1251,13 +1234,11 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                         'fut_oauth_code'] = self._cc_fut_oauth_code
                 self._cc_task_oauth = self.hass.async_create_task(
                     self.__check_oauth_async())
-                _LOGGER.info(
-                    'async_step_oauth, webhook.async_register: %s',
-                    self._virtual_did)
 
             if self._cc_task_oauth.done():
                 if (error := self._cc_task_oauth.exception()):
-                    _LOGGER.error('task_oauth exception, %s', error)
+                    _LOGGER.error(
+                        'OAuth task failed, %s', type(error).__name__)
                     self._cc_config_rc = str(error)
                     self._cc_task_oauth = None
                     return self.async_show_progress_done(
@@ -1266,8 +1247,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     next_step_id='config_options')
         except Exception as err:  # pylint: disable=broad-exception-caught
             _LOGGER.error(
-                'async_step_oauth error, %s, %s',
-                err, traceback.format_exc())
+                'OAuth setup failed, %s', type(err).__name__)
             self._cc_config_rc = str(err)
             return self.async_show_progress_done(next_step_id='oauth_error')
         # pylint: disable=unexpected-keyword-arg
@@ -1298,7 +1278,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     code=oauth_code)
             except Exception as err:
                 _LOGGER.error(
-                    'get_access_token, %s, %s', err, traceback.format_exc())
+                    'token exchange failed, %s', type(err).__name__)
                 raise MIoTConfigError('get_token_error') from err
             # Check uid
             system_info = await get_system_info_str(self.hass)
@@ -1323,9 +1303,6 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
 
         # Auth success, unregister oauth webhook
         webhook_async_unregister(self.hass, webhook_id=self._virtual_did)
-        _LOGGER.info(
-            '__check_oauth_async, webhook.async_unregister: %s',
-            self._virtual_did)
 
     # Show setup error message
     async def async_step_oauth_error(self, user_input=None):
@@ -1488,7 +1465,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                     await self._miot_http.get_devices_async())
             except Exception as err:
                 _LOGGER.error(
-                    'get_homeinfos error, %s, %s', err, traceback.format_exc())
+                    'home discovery failed, %s', type(err).__name__)
                 raise MIoTConfigError('get_homeinfo_error') from err
             # Generate devices filter
             home_list = {}

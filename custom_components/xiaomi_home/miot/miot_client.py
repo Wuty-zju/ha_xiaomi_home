@@ -53,7 +53,6 @@ import hashlib
 import json
 import logging
 import time
-import traceback
 from dataclasses import dataclass, field as dataclass_field
 from enum import Enum, auto
 
@@ -1100,18 +1099,14 @@ class MIoTClient:
             self.__show_client_error_notify(None, 'oauth_info')
             self.__request_refresh_auth_info(refresh_time)
 
-            _LOGGER.debug(
-                'refresh oauth info (%s, %s) after %ds',
-                self._uid, self._cloud_server, refresh_time)
+            _LOGGER.debug('refresh OAuth credentials after %ds', refresh_time)
             return True
         except Exception as err:
             self.__show_client_error_notify(
                 message=self._i18n.translate(
                     'miot.client.invalid_oauth_info'),  # type: ignore
                 notify_key='oauth_info')
-            _LOGGER.error(
-                'refresh oauth info error (%s, %s), %s, %s',
-                self._uid, self._cloud_server, err, traceback.format_exc())
+            _LOGGER.error('OAuth refresh failed, %s', type(err).__name__)
         return False
 
     async def refresh_user_cert_async(self) -> bool:
@@ -1144,9 +1139,7 @@ class MIoTClient:
             self.__show_client_error_notify(None, 'user_cert')
             self.__request_refresh_user_cert(refresh_time)
 
-            _LOGGER.debug(
-                'refresh user cert (%s, %s) after %ds',
-                self._uid, self._cloud_server, refresh_time)
+            _LOGGER.debug('refresh user certificate after %ds', refresh_time)
             return True
         except MIoTClientError as error:
             self.__show_client_error_notify(
@@ -1154,8 +1147,7 @@ class MIoTClient:
                     'miot.client.invalid_cert_info'),  # type: ignore
                 notify_key='user_cert')
             _LOGGER.error(
-                'refresh user cert error, %s, %s',
-                error, traceback.format_exc())
+                'user certificate refresh failed, %s', type(error).__name__)
         return False
 
     def __local_device_client(
@@ -1232,10 +1224,7 @@ class MIoTClient:
                 if result is not None:
                     return result
         except Exception as err:  # pylint: disable=broad-exception-caught
-            # Catch all exceptions
-            _LOGGER.error(
-                'client get prop from cloud error, %s, %s',
-                err, traceback.format_exc())
+            _LOGGER.error('cloud property read failed, %s', type(err).__name__)
         local = self.__local_device_client(did)
         if local is not None:
             return await local.get_prop_async(did=did, siid=siid, piid=piid)
@@ -1971,7 +1960,8 @@ class MIoTClient:
             results = await self._http.get_props_async(
                 params=[request.params for request in requests.values()])
         except Exception as err:  # pylint:disable=broad-exception-caught
-            _LOGGER.error('refresh props error, cloud, %s', err)
+            _LOGGER.error(
+                'cloud property refresh failed, %s', type(err).__name__)
             return
         if not isinstance(results, list):
             return

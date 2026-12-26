@@ -54,6 +54,7 @@ from dataclasses import dataclass
 from enum import Enum, auto
 import logging
 import random
+import re
 import secrets
 import socket
 import struct
@@ -679,7 +680,7 @@ class MIoTLan:
             {'enable_subscribe': enable_subscribe})
 
     def update_devices(self, devices: dict[str, dict]) -> bool:
-        _LOGGER.info('update devices, %s', devices)
+        _LOGGER.debug('update LAN devices, count=%d', len(devices))
         if not self._init_done:
             return False
         self._internal_loop.call_soon_threadsafe(
@@ -687,7 +688,7 @@ class MIoTLan:
         return True
 
     def delete_devices(self, devices: list[str]) -> bool:
-        _LOGGER.info('delete devices, %s', devices)
+        _LOGGER.debug('delete LAN devices, count=%d', len(devices))
         if not self._init_done:
             return False
         self._internal_loop.call_soon_threadsafe(
@@ -1056,17 +1057,14 @@ class MIoTLan:
                     'model not support local ctrl, %s, %s',
                     did, info.get('model'))
                 continue
+            token = info.get('token')
+            if not isinstance(token, str) or not re.fullmatch(
+                    r'[0-9a-fA-F]{32}', token):
+                _LOGGER.debug('skipping LAN device without a valid token')
+                continue
             if did not in self._lan_devices:
-                if 'token' not in info:
-                    _LOGGER.error(
-                        'token not found, %s, %s', did, info)
-                    continue
-                if len(info['token']) != 32:
-                    _LOGGER.error(
-                        'invalid device token, %s, %s', did, info)
-                    continue
                 self._lan_devices[did] = _MIoTLanDevice(
-                    manager=self, did=did, token=info['token'],
+                    manager=self, did=did, token=token,
                     ip=info.get('ip', None))
             else:
                 self._lan_devices[did].update_info(info)

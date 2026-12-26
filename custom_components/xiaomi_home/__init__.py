@@ -183,7 +183,7 @@ async def async_setup_entry(
         for did, info in miot_client.device_list.items():
             spec_instance = await spec_parser.parse(urn=info['urn'])
             if not isinstance(spec_instance, MIoTSpecInstance):
-                _LOGGER.error('spec content is None, %s, %s', did, info)
+                _LOGGER.error('missing spec for %s', info.get('model'))
                 continue
             device: MIoTDevice = MIoTDevice(
                 miot_client=miot_client,

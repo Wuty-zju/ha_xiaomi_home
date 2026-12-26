@@ -250,17 +250,12 @@ class MIoTDevice:
                 sub_info = sub_devices.get(f's{service.iid}', None)
                 if sub_info is None:
                     continue
-                _LOGGER.debug(
-                    'miot device, update service sub info, %s, %s',
-                    self.did, sub_info)
                 service.description_trans = sub_info.get(
                     'name', service.description_trans)
 
         # Sub device state
         self.miot_client.sub_device_state(
             self._did, self.__on_device_state_changed)
-
-        _LOGGER.debug('miot device init %s', device_info)
 
     @property
     def online(self) -> bool:
