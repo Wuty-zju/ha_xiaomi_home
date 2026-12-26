@@ -893,7 +893,12 @@ class MIoTLan:
         fut = self._main_loop.create_future()
         self._internal_loop.call_soon_threadsafe(
             self.__call_api, did, msg, fut, timeout_ms)
-        return await fut
+        try:
+            return await fut
+        except asyncio.CancelledError:
+            if self._init_done:
+                self._internal_loop.call_soon_threadsafe(self.__cancel_api, fut)
+            raise
 
     async def __on_network_info_change_external_async(
         self,
@@ -970,10 +975,15 @@ class MIoTLan:
 
         # Sending and handling inbound datagrams run on the same loop.
         # A failed send or a one-way acknowledgement needs no pending entry.
-        self.__sendto(
+        sent = self.__sendto(
             if_name=device.if_name, data=self._write_buffer[:msg_len],
             address=device.ip, port=self.OT_PORT)
         if handler is None:
+            return
+        if not sent:
+            self._main_loop.call_soon_threadsafe(
+                handler, {'code': MIoTErrorCode.CODE_UNAVAILABLE.value},
+                handler_ctx)
             return
         key = (did, in_msg['id'])
 
@@ -1015,6 +1025,15 @@ class MIoTLan:
             self._main_loop.call_soon_threadsafe(
                 self.__resolve_reply,
                 {'code': MIoTErrorCode.CODE_INTERNAL_ERROR.value}, fut)
+
+    def __cancel_api(self, fut: asyncio.Future) -> None:
+        """Release a cancelled call on the LAN loop, even without a timeout."""
+        for key, req in self._pending_requests.items():
+            if req.handler_ctx is fut:
+                if req.timeout:
+                    req.timeout.cancel()
+                del self._pending_requests[key]
+                return
 
     def __sub_device_state(self, data: _MIoTLanSubDeviceData) -> None:
         self._device_state_sub_map[data.key] = data
@@ -1292,7 +1311,7 @@ class MIoTLan:
 
     def __sendto(
         self, if_name: Optional[str], data: bytes, address: str, port: int
-    ) -> None:
+    ) -> bool:
         if if_name is None:
             # Broadcast
             for if_n, sock in self._broadcast_socks.items():
@@ -1303,8 +1322,9 @@ class MIoTLan:
             sock = self._broadcast_socks.get(if_name, None)
             if not sock:
                 _LOGGER.error('invalid socket, %s', if_name)
-                return
+                return False
             sock.sendto(data, socket.MSG_DONTWAIT, (address, port))
+        return True
 
     def __scan_devices(self) -> None:
         if self._scan_timer:
