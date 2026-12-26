@@ -165,6 +165,8 @@ class MIoTClient:
     _ctrl_mode: CtrlMode
     # MIoT network monitor
     _network: MIoTNetwork
+    _network_generation: int = 0
+    _closing: bool = False
     # MIoT storage client
     _storage: MIoTStorage
     # MIoT mips service
@@ -399,6 +401,10 @@ class MIoTClient:
         _LOGGER.info('init_async, %s, %s', self._uid, self._cloud_server)
 
     async def deinit_async(self) -> None:
+        self._closing = True
+        self._network_generation += 1
+        self._network.unsub_network_status(
+            key=f'{self._uid}-{self._cloud_server}')
         if (self._ctrl_mode == CtrlMode.AUTO
                 and self._cloud_server in SUPPORT_CENTRAL_GATEWAY_CTRL):
             self._mips_service.unsub_service_change(
@@ -420,8 +426,6 @@ class MIoTClient:
         self._scene_state_subs.clear()
         self._scene_routes.clear()
         self._scene_metadata_owners.clear()
-        self._network.unsub_network_status(
-            key=f'{self._uid}-{self._cloud_server}')
         # Cancel refresh props
         if self._refresh_props_timer:
             self._refresh_props_timer.cancel()
@@ -1373,6 +1377,8 @@ class MIoTClient:
 
     @final
     def __request_refresh_auth_info(self, delay_sec: int) -> None:
+        if self._closing:
+            return
         if self._refresh_token_timer:
             self._refresh_token_timer.cancel()
             self._refresh_token_timer = None
@@ -1382,6 +1388,8 @@ class MIoTClient:
 
     @final
     def __request_refresh_user_cert(self, delay_sec: int) -> None:
+        if self._closing:
+            return
         if self._refresh_cert_timer:
             self._refresh_cert_timer.cancel()
             self._refresh_cert_timer = None
@@ -1459,11 +1467,19 @@ class MIoTClient:
 
     @final
     async def __on_network_status_changed(self, status: bool) -> None:
+        if self._closing:
+            return
+        self._network_generation += 1
         self.__notify_manual_scene_state()
         _LOGGER.info('network status changed, %s', status)
         if status:
-            # Check auth_info
-            if await self.refresh_oauth_info_async():
+            # Let credential refresh finish, but never reconnect on behalf
+            # of an earlier network transition or an unloaded entry.
+            generation = self._network_generation
+            authorized = await self.refresh_oauth_info_async()
+            if generation != self._network_generation:
+                return
+            if authorized:
                 self.__request_scene_metadata_refresh()
                 # Connect to mips cloud
                 self._mips_cloud.connect()
@@ -1526,10 +1542,12 @@ class MIoTClient:
     async def __on_mips_cloud_state_changed(
         self, key: str, state: bool
     ) -> None:
+        if self._closing:
+            return
         _LOGGER.info('cloud mips state changed, %s, %s', key, state)
         if state:
             # Connect
-            self.__request_refresh_cloud_devices(immediately=True)
+            self.__request_refresh_cloud_devices(delay_sec=0)
             # Sub cloud device state
             for did in list(self._device_list_cache.keys()):
                 self._mips_cloud.sub_device_state(
@@ -1543,6 +1561,8 @@ class MIoTClient:
         self, group_id: str, state: bool,
         source: Optional[MipsLocalClient] = None
     ) -> None:
+        if self._closing:
+            return
         _LOGGER.info('local mips state changed, %s, %s', group_id, state)
         mips = self._mips_local.get(group_id, None)
         if source is not None and (source is not mips
@@ -1557,7 +1577,7 @@ class MIoTClient:
         task = self.__invalidate_scene_route(group_id)
         if task:
             await asyncio.gather(task, return_exceptions=True)
-        if (self._mips_local.get(group_id) is not mips
+        if (self._closing or self._mips_local.get(group_id) is not mips
                 or mips.mips_state != state):
             return
         if state:
@@ -1571,6 +1591,8 @@ class MIoTClient:
 
     @final
     async def __on_miot_lan_state_change(self, state: bool) -> None:
+        if self._closing:
+            return
         _LOGGER.info(
             'miot lan state changed, %s, %s, %s',
             self._uid, self._cloud_server,  state)
@@ -1615,7 +1637,8 @@ class MIoTClient:
     def __is_current_gw_connection(
         self, group_id: str, mips: MipsLocalClient, generation: int
     ) -> bool:
-        return (self._mips_local.get(group_id) is mips and mips.mips_state
+        return (not self._closing and self._mips_local.get(group_id) is mips
+                and mips.mips_state
                 and mips.connection_generation == generation)
 
     @final
@@ -1784,8 +1807,9 @@ class MIoTClient:
 
     @final
     async def __refresh_cloud_devices_async(self) -> None:
-        _LOGGER.debug(
-            'refresh cloud devices, %s, %s', self._uid, self._cloud_server)
+        if self._closing:
+            return
+        generation = self._network_generation
         if self._refresh_cloud_devices_timer:
             self._refresh_cloud_devices_timer.cancel()
             self._refresh_cloud_devices_timer = None
@@ -1793,12 +1817,15 @@ class MIoTClient:
             result = await self._http.get_devices_async(
                 home_ids=list(self._entry_data.get('home_selected', {}).keys()))
         except Exception as err:  # pylint: disable=broad-exception-caught
+            if generation != self._network_generation:
+                return
             _LOGGER.error('refresh cloud devices failed, %s',
                           type(err).__name__)
-            self._refresh_cloud_devices_timer = self._main_loop.call_later(
-                REFRESH_CLOUD_DEVICES_RETRY_DELAY,
-                lambda: self._main_loop.create_task(
-                    self.__refresh_cloud_devices_async()))
+            if not self._refresh_cloud_devices_timer:
+                self.__request_refresh_cloud_devices(
+                    delay_sec=REFRESH_CLOUD_DEVICES_RETRY_DELAY)
+            return
+        if generation != self._network_generation:
             return
         if (not isinstance(result, dict)
                 or not isinstance(result.get('devices'), dict)):
@@ -1811,6 +1838,8 @@ class MIoTClient:
             message=None, notify_key='device_cloud')
         await self.__update_devices_from_cloud_async(
             cloud_list=result['devices'])
+        if generation != self._network_generation:
+            return
         if self._ctrl_mode == CtrlMode.AUTO and self._miot_lan.init_done:
             self.__update_lan_devices()
         self.__request_show_devices_changed_notify()
@@ -1819,8 +1848,12 @@ class MIoTClient:
     async def __refresh_cloud_device_with_dids_async(
         self, dids: list[str]
     ) -> None:
-        _LOGGER.debug('refresh cloud device with dids, %s', dids)
+        if self._closing or not dids:
+            return
+        generation = self._network_generation
         cloud_list = await self._http.get_devices_with_dids_async(dids=dids)
+        if generation != self._network_generation:
+            return
         if not isinstance(cloud_list, dict):
             _LOGGER.error('cloud device inventory unavailable')
             return
@@ -1828,11 +1861,11 @@ class MIoTClient:
             cloud_list=cloud_list, filter_dids=dids)
         self.__request_show_devices_changed_notify()
 
-    def __request_refresh_cloud_devices(self, immediately=False) -> None:
-        _LOGGER.debug(
-            'request refresh cloud devices, %s, %s',
-            self._uid, self._cloud_server)
-        delay_sec : int = 0 if immediately else REFRESH_CLOUD_DEVICES_DELAY
+    def __request_refresh_cloud_devices(
+        self, delay_sec: float = REFRESH_CLOUD_DEVICES_DELAY
+    ) -> None:
+        if self._closing:
+            return
         if self._refresh_cloud_devices_timer:
             self._refresh_cloud_devices_timer.cancel()
         self._refresh_cloud_devices_timer = self._main_loop.call_later(
@@ -2036,8 +2069,9 @@ class MIoTClient:
     def __show_client_error_notify(
         self, message: Optional[str], notify_key: str = ''
     ) -> None:
+        if self._closing and message:
+            return
         if message:
-
             self._persistence_notify(
                 f'{DOMAIN}{self._uid}{self._cloud_server}{notify_key}error',
                 self._i18n.translate(
@@ -2164,7 +2198,7 @@ class MIoTClient:
     def __request_show_devices_changed_notify(
         self, delay_sec: float = 6
     ) -> None:
-        if not self._display_devs_notify:
+        if self._closing or not self._display_devs_notify:
             return
         if not self._mips_cloud and not self._mips_local and not self._miot_lan:
             return
