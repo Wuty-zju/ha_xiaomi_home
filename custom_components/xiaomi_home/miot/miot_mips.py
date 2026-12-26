@@ -1700,11 +1700,12 @@ class MipsLocalClient(_MipsClient):
             self.__set_reply_ready, self._reply_generation, ready)
 
     def __cancel_request(self, fut: asyncio.Future) -> None:
-        for mid, req in list(self._request_map.items()):
-            if req.on_reply_ctx is fut:
-                if req.timer:
-                    req.timer.cancel()
-                self._request_map.pop(mid, None)
+        mid = next((key for key, req in self._request_map.items()
+                    if req.on_reply_ctx is fut), None)
+        if mid is not None:
+            req = self._request_map.pop(mid)
+            if req.timer:
+                req.timer.cancel()
 
     @final
     def _on_mips_message(self, topic: str, payload: bytes) -> None:
@@ -1721,10 +1722,9 @@ class MipsLocalClient(_MipsClient):
                 # Cancel timer
                 if req.timer:
                     req.timer.cancel()
-                if req.on_reply:
-                    self.main_loop.call_soon_threadsafe(
-                        req.on_reply, mips_msg.payload or '{}',
-                        req.on_reply_ctx)
+                # The reply callback marshals completion to the main loop,
+                # just as it does for a timeout or disconnect.
+                req.on_reply(mips_msg.payload or '{}', req.on_reply_ctx)
             return
         # Broadcast
         bc_list: list[_MipsBroadcast] = list(self._msg_matcher.iter_match(
@@ -1778,7 +1778,7 @@ class MipsLocalClient(_MipsClient):
         timeout_ms: int = 10000
     ) -> bool:
         mips_msg: bytes = _MipsMessage.pack(
-            mid=mid or self.__gen_mips_id, payload=payload,
+            mid=self.__gen_mips_id if mid is None else mid, payload=payload,
             msg_from='local', ret_topic=ret_topic)
         return self._mips_publish_internal(
             topic=topic.strip(), payload=mips_msg,
@@ -1899,7 +1899,9 @@ class MipsLocalClient(_MipsClient):
         except TimeoutError:
             result = '{"error":{"code":-10006,"message":"timeout"}}'
         finally:
-            if self._internal_loop and not self._internal_loop.is_closed():
+            # The worker already removed a delivered or expired request.
+            if (fut_handler.cancelled() and self._internal_loop
+                    and not self._internal_loop.is_closed()):
                 self._internal_loop.call_soon_threadsafe(
                     self.__cancel_request, fut_handler)
         try:
