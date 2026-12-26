@@ -50,7 +50,6 @@ import base64
 import hashlib
 import json
 import logging
-import math
 import re
 import time
 from typing import Any, Optional
@@ -58,7 +57,7 @@ from urllib.parse import urlencode
 import aiohttp
 
 # pylint: disable=relative-beyond-top-level
-from .common import calc_group_id
+from .common import calc_group_id, is_valid_prop_result
 from .const import (
     UNSUPPORTED_MODELS,
     SEPARATED_SHARED_GROUP_ID,
@@ -813,35 +812,13 @@ class MIoTHttpClient:
             raise MIoTHttpError('invalid response result')
         return res_obj['result']
 
-    @staticmethod
-    def is_valid_prop_result(result: Any, params: dict) -> bool:
-        """Check a cloud property response against the requested identity."""
-        if not isinstance(result, dict):
-            return False
-        code = result.get('code')
-        if (not isinstance(code, int) or isinstance(code, bool) or code != 0
-                or result.get('did') != params['did']):
-            return False
-        for key in ('siid', 'piid'):
-            value = result.get(key)
-            if (not isinstance(value, int) or isinstance(value, bool)
-                    or value != params[key]):
-                return False
-        return MIoTHttpClient.is_valid_prop_value(result.get('value'))
-
-    @staticmethod
-    def is_valid_prop_value(value: Any) -> bool:
-        """Accept only finite scalar values supported by MIoT properties."""
-        return (isinstance(value, (bool, int, str))
-                or isinstance(value, float) and math.isfinite(value))
-
     async def __get_prop_async(self, did: str, siid: int, piid: int) -> Any:
         params = {'did': did, 'siid': siid, 'piid': piid}
         results = await self.get_props_async(params=[params])
         if not isinstance(results, list):
             return None
         for result in results:
-            if self.is_valid_prop_result(result, params):
+            if is_valid_prop_result(result, params):
                 return result['value']
         return None
 
@@ -876,8 +853,7 @@ class MIoTHttpClient:
             prop_obj = requests.get(key)
             if (prop_obj is None
                     or self._get_prop_list.get(key) is not prop_obj
-                    or not self.is_valid_prop_result(
-                        result, prop_obj['param'])):
+                    or not is_valid_prop_result(result, prop_obj['param'])):
                 continue
             self._get_prop_list.pop(key)
             if not prop_obj['fut'].done():

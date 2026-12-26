@@ -63,7 +63,8 @@ from homeassistant.components import zeroconf
 
 # pylint: disable=relative-beyond-top-level
 from .common import (
-    MIoTMatcher, calc_group_id, get_system_info_str, slugify_did)
+    MIoTMatcher, calc_group_id, get_system_info_str, is_valid_prop_result,
+    is_valid_prop_value, slugify_did)
 from .const import (
     DEFAULT_CTRL_MODE, DEFAULT_INTEGRATION_LANGUAGE, DEFAULT_NICK_NAME, DOMAIN,
     MIHOME_CERT_EXPIRE_MARGIN, NETWORK_REFRESH_INTERVAL,
@@ -2180,8 +2181,7 @@ class MIoTClient:
             key = (f'{result.get("did")}|{result.get("siid")}|'
                    f'{result.get("piid")}')
             request = requests.get(key)
-            if request and MIoTHttpClient.is_valid_prop_result(
-                    result, request.params):
+            if request and is_valid_prop_result(result, request.params):
                 self.__complete_prop_refresh(key, request, result)
 
     @final
@@ -2215,7 +2215,7 @@ class MIoTClient:
         attempted.update(requests)
         results = await asyncio.gather(*reads, return_exceptions=True)
         for (key, request), value in zip(requests.items(), results):
-            if MIoTHttpClient.is_valid_prop_value(value):
+            if is_valid_prop_value(value):
                 self.__complete_prop_refresh(
                     key, request, {**request.params, 'value': value})
 

@@ -47,6 +47,7 @@ Common utilities.
 """
 import asyncio
 import json
+import math
 from os import path
 import random
 from typing import Any, Optional
@@ -69,6 +70,36 @@ def calc_group_id(uid: str, home_id: str) -> str:
     """Calculate the group ID based on a user ID and a home ID."""
     return hashlib.sha1(
         f'{uid}central_service{home_id}'.encode('utf-8')).hexdigest()[:16]
+
+
+def is_valid_prop_value(value: Any) -> bool:
+    """Accept only finite scalar values supported by MIoT properties."""
+    return (isinstance(value, (bool, int, str))
+            or isinstance(value, float) and math.isfinite(value))
+
+
+def is_successful_reply(reply: Any) -> bool:
+    """Check the RPC envelope, separate from the operation's result code."""
+    if not isinstance(reply, dict) or 'error' in reply:
+        return False
+    code = reply.get('code', 0)
+    return isinstance(code, int) and not isinstance(code, bool) and code == 0
+
+
+def is_valid_prop_result(
+    result: Any, params: dict, *, allow_partial: bool = False
+) -> bool:
+    """Only a correlated local read may omit identity fields or code."""
+    if (not is_successful_reply(result)
+            or (not allow_partial and 'code' not in result)):
+        return False
+    for key in ('did', 'siid', 'piid'):
+        if allow_partial and key not in result:
+            continue
+        value = result.get(key)
+        if type(value) is not type(params[key]) or value != params[key]:
+            return False
+    return is_valid_prop_value(result.get('value'))
 
 
 def load_json_file(json_file: str) -> dict:

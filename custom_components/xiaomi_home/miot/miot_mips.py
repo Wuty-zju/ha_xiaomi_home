@@ -67,7 +67,7 @@ from paho.mqtt.client import (
     MQTTMessage)
 
 # pylint: disable=relative-beyond-top-level
-from .common import MIoTMatcher
+from .common import MIoTMatcher, is_successful_reply, is_valid_prop_result
 from .const import (
     UNSUPPORTED_MODELS,
     MIHOME_MQTT_KEEPALIVE,
@@ -1393,29 +1393,14 @@ class MipsLocalClient(_MipsClient):
     async def get_prop_async(
         self, did: str, siid: int, piid: int, timeout_ms: int = 10000
     ) -> Any:
-        result_obj = await self.__request_async(
-            topic='proxy/get',
-            payload=json.dumps({
-                'did': did,
-                'siid': siid,
-                'piid': piid
-            }),
+        params = {'did': did, 'siid': siid, 'piid': piid}
+        result = await self.__request_async(
+            topic='proxy/get', payload=json.dumps(params),
             timeout_ms=timeout_ms)
-        if (not isinstance(result_obj, dict) or 'value' not in result_obj
-                or 'error' in result_obj):
-            return None
-        # Native replies can contain only value/ts. The reply topic and mid
-        # associate those with the request; explicit errors or conflicting
-        # identities must never be accepted as a successful property read.
-        code = result_obj.get('code', 0)
-        if not isinstance(code, int) or isinstance(code, bool) or code != 0:
-            return None
-        for name, expected in (('did', did), ('siid', siid), ('piid', piid)):
-            if name in result_obj:
-                actual = result_obj[name]
-                if type(actual) is not type(expected) or actual != expected:
-                    return None
-        return result_obj['value']
+        # The reply topic and message ID also correlate value-only replies.
+        if is_valid_prop_result(result, params, allow_partial=True):
+            return result['value']
+        return None
 
     @final
     async def set_prop_async(
@@ -1521,15 +1506,10 @@ class MipsLocalClient(_MipsClient):
             topic='proxy/getMijiaActionGroupList',
             payload='{}',
             timeout_ms=timeout_ms)
-        if not isinstance(result_obj, dict):
+        if not is_successful_reply(result_obj):
             raise MIoTMipsError('invalid action group response')
         result = result_obj.get('result')
         if (not isinstance(result, list)
-                or 'error' in result_obj
-                or ('code' in result_obj and (
-                    not isinstance(result_obj['code'], int)
-                    or isinstance(result_obj['code'], bool)
-                    or result_obj['code'] != 0))
                 or any(not isinstance(item, str) or not item
                        for item in result)):
             raise MIoTMipsError('invalid action group list')
@@ -1548,11 +1528,7 @@ class MipsLocalClient(_MipsClient):
             timeout_ms=timeout_ms, expected_generation=expected_generation,
             raise_on_unqueued=raise_on_unqueued,
             get_queue_deadline=get_queue_deadline)
-        if (isinstance(result_obj, dict) and 'error' not in result_obj
-                and ('code' not in result_obj or (
-                    isinstance(result_obj['code'], int)
-                    and not isinstance(result_obj['code'], bool)
-                    and result_obj['code'] == 0))):
+        if is_successful_reply(result_obj):
             result = result_obj.get('result')
             if isinstance(result, dict):
                 return result

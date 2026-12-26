@@ -69,7 +69,8 @@ from .miot_error import MIoTError, MIoTLanError, MIoTErrorCode
 from .miot_network import InterfaceStatus, MIoTNetwork, NetworkInfo
 from .miot_mdns import MipsService, MipsServiceState
 from .common import (
-    randomize_float, load_yaml_file, gen_absolute_path, MIoTMatcher)
+    randomize_float, load_yaml_file, gen_absolute_path, is_successful_reply,
+    is_valid_prop_result, MIoTMatcher)
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -817,19 +818,19 @@ class MIoTLan:
         self, did: str, siid: int, piid: int, timeout_ms: int = 10000
     ) -> Any:
         self.__assert_service_ready()
-        result_obj = await self.__call_api_async(
-            did=did, msg={
-                'method': 'get_properties',
-                'params': [{'did': did, 'siid': siid, 'piid': piid}]
-            }, timeout_ms=timeout_ms)
-
-        if (
-            result_obj and 'result' in result_obj
-            and len(result_obj['result']) == 1
-            and 'did' in result_obj['result'][0]
-            and result_obj['result'][0]['did'] == did
-        ):
-            return result_obj['result'][0].get('value', None)
+        params = {'did': did, 'siid': siid, 'piid': piid}
+        response = await self.__call_api_async(
+            did=did, msg={'method': 'get_properties', 'params': [params]},
+            timeout_ms=timeout_ms)
+        if not is_successful_reply(response):
+            return None
+        results = response.get('result')
+        if not isinstance(results, list) or len(results) != 1:
+            return None
+        result = results[0]
+        if (is_valid_prop_result(result, params, allow_partial=True)
+                and result.get('did') == did):
+            return result['value']
         return None
 
     @final
