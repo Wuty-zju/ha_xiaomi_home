@@ -1476,25 +1476,33 @@ class MipsLocalClient(_MipsClient):
         result_obj = await self.__request_async(
             topic='proxy/getDevList', payload=payload or '{}',
             timeout_ms=timeout_ms)
-        if not result_obj or 'devList' not in result_obj:
-            self.log_error(f'get dev list failed, invalid result, {payload}')
+        if (not is_successful_reply(result_obj)
+                or not isinstance(result_obj.get('devList'), dict)):
             return None
+
+        def enabled(value: Any) -> bool:
+            # Accept true and integer 1, never a truthy string such as "0".
+            return isinstance(value, int) and value == 1
+
         device_list = {}
         for did, info in result_obj['devList'].items():
-            name: str = info.get('name', None)
-            urn: str = info.get('urn', None)
-            model: str = info.get('model', None)
-            if name is None or urn is None or model is None:
-                self.log_error(f'invalid device info, {did}, {info}')
+            if not isinstance(info, dict):
+                return None
+            model = info.get('model')
+            if (info.get('name') is None or info.get('urn') is None
+                    or model is None):
+                self.log_debug('skipping incomplete gateway device')
                 continue
+            if not isinstance(model, str):
+                return None
             if model in UNSUPPORTED_MODELS:
                 self.log_info(f'unsupported model, {model}, {did}')
                 continue
             device_list[did] = {
                 'did': did,
-                'online': info.get('online', False),
-                'specv2_access': info.get('specV2Access', False),
-                'push_available': info.get('pushAvailable', False)
+                'online': enabled(info.get('online')),
+                'specv2_access': enabled(info.get('specV2Access')),
+                'push_available': enabled(info.get('pushAvailable'))
             }
         return device_list
 
@@ -1732,19 +1740,23 @@ class MipsLocalClient(_MipsClient):
             return
         # Device list change
         if topic == self._dev_list_change_topic:
-            if mips_msg.payload is None:
-                self.log_error('devListChange msg is None')
+            try:
+                payload_obj = json.loads(mips_msg.payload or '{}')
+            except json.JSONDecodeError:
+                self.log_error('invalid devListChange JSON')
                 return
-            payload_obj: dict = json.loads(mips_msg.payload)
-            dev_list = payload_obj.get('devList', None)
-            if not isinstance(dev_list, list) or not dev_list:
-                _LOGGER.error(
-                    'unknown devListChange msg, %s', mips_msg.payload)
+            dev_list = (payload_obj.get('devList')
+                        if isinstance(payload_obj, dict) else None)
+            if (not isinstance(dev_list, list) or not dev_list
+                    or any(type(did) not in (str, int) or not did
+                           for did in dev_list)):
+                self.log_error('invalid devListChange message')
                 return
             if self._on_dev_list_changed:
                 self.main_loop.call_soon_threadsafe(
                     self.main_loop.create_task,
-                    self._on_dev_list_changed(self, dev_list))
+                    self._on_dev_list_changed(
+                        self, [str(did) for did in dev_list]))
             return
 
         self.log_debug(

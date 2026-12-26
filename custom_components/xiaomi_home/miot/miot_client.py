@@ -1793,23 +1793,24 @@ class MIoTClient:
             result = await self._http.get_devices_async(
                 home_ids=list(self._entry_data.get('home_selected', {}).keys()))
         except Exception as err:  # pylint: disable=broad-exception-caught
-            _LOGGER.error('refresh cloud devices failed, %s', err)
+            _LOGGER.error('refresh cloud devices failed, %s',
+                          type(err).__name__)
             self._refresh_cloud_devices_timer = self._main_loop.call_later(
                 REFRESH_CLOUD_DEVICES_RETRY_DELAY,
                 lambda: self._main_loop.create_task(
                     self.__refresh_cloud_devices_async()))
             return
-        if not result and 'devices' not in result:
+        if (not isinstance(result, dict)
+                or not isinstance(result.get('devices'), dict)):
             self.__show_client_error_notify(
                 message=self._i18n.translate(
                     'miot.client.device_cloud_error'),  # type: ignore
                 notify_key='device_cloud')
             return
-        else:
-            self.__show_client_error_notify(
-                message=None, notify_key='device_cloud')
-        cloud_list: dict[str, dict] = result['devices']
-        await self.__update_devices_from_cloud_async(cloud_list=cloud_list)
+        self.__show_client_error_notify(
+            message=None, notify_key='device_cloud')
+        await self.__update_devices_from_cloud_async(
+            cloud_list=result['devices'])
         if self._ctrl_mode == CtrlMode.AUTO and self._miot_lan.init_done:
             self.__update_lan_devices()
         self.__request_show_devices_changed_notify()
@@ -1820,8 +1821,8 @@ class MIoTClient:
     ) -> None:
         _LOGGER.debug('refresh cloud device with dids, %s', dids)
         cloud_list = await self._http.get_devices_with_dids_async(dids=dids)
-        if cloud_list is None:
-            _LOGGER.error('cloud http get_dev_list_async failed, %s', dids)
+        if not isinstance(cloud_list, dict):
+            _LOGGER.error('cloud device inventory unavailable')
             return
         await self.__update_devices_from_cloud_async(
             cloud_list=cloud_list, filter_dids=dids)
